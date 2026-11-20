@@ -2,7 +2,11 @@ package models
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
+	"encoding/hex"
+	"errors"
 	"math/rand"
 	"os"
 	"testing"
@@ -266,6 +270,80 @@ func TestSignatureValue_EdgeCases(t *testing.T) {
 			t.Error("expected error for invalid hash length")
 		}
 	})
+}
+
+func TestSignature_ReleaseKeyID_IsTheIDOfTodaysReleaseKey(t *testing.T) {
+	id := ReleaseKeyID()
+	if got := hex.EncodeToString(id[:]); got != "57ae16906139e561" {
+		t.Errorf("the release key ID is %s, want 57ae16906139e561", got)
+	}
+}
+
+// structured_100kb is signed as an installer package, over the bare SHA-512.
+func installerPackageSignature(t *testing.T) ([]byte, []byte) {
+	t.Helper()
+	for _, scenario := range testScenarios {
+		if scenario.name != "structured_100kb" {
+			continue
+		}
+		sum := sha512.Sum512(scenario.data)
+		if err := SignatureValue(scenario.signature).ValidateHash(sum[:]); err != nil {
+			t.Fatalf("structured_100kb does not verify as an installer package: %v", err)
+		}
+		signature, err := SignatureValue(scenario.signature).ToBytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sum[:], signature
+	}
+	t.Fatal("no scenario structured_100kb")
+	return nil, nil
+}
+
+var (
+	todaysReleaseKeyID  = [8]byte{0x57, 0xae, 0x16, 0x90, 0x61, 0x39, 0xe5, 0x61}
+	anotherReleaseKeyID = [8]byte{0x57, 0xae, 0x16, 0x90, 0x61, 0x39, 0xe5, 0x60}
+)
+
+func TestSignature_VerifyKnowledgePackage_RefusesTheSignatureOfAnInstallerPackage(t *testing.T) {
+	sum, signature := installerPackageSignature(t)
+
+	for name, tc := range map[string]struct {
+		keyID   [8]byte
+		another bool
+	}{
+		"under the key ID of this build":              {keyID: todaysReleaseKeyID},
+		"under a key ID one bit off in its last byte": {keyID: anotherReleaseKeyID, another: true},
+		"under a zero key ID":                         {another: true},
+	} {
+		err := VerifyKnowledgePackage(sum, signature, tc.keyID)
+		if !errors.Is(err, ErrPackageSignatureInvalid) {
+			t.Errorf("%s: %v, want ErrPackageSignatureInvalid", name, err)
+		}
+		if errors.Is(err, ErrPackageSignedByAnotherKey) != tc.another {
+			t.Errorf("%s: %v, signed by another key: want %v", name, err, tc.another)
+		}
+	}
+}
+
+func TestSignature_VerifyKnowledgePackage_RefusesAHashOrASignatureOfAnotherLength(t *testing.T) {
+	sum, signature := installerPackageSignature(t)
+	short := sha256.Sum256([]byte("package"))
+
+	for name, tc := range map[string]struct{ sum, signature []byte }{
+		"a signature of 63 bytes": {sum: sum, signature: signature[:63]},
+		"a signature of 65 bytes": {sum: sum, signature: append(append([]byte{}, signature...), 0)},
+		"no signature":            {sum: sum},
+		"a hash of 32 bytes":      {sum: short[:], signature: signature},
+		"no hash":                 {signature: signature},
+	} {
+		for _, keyID := range [][8]byte{todaysReleaseKeyID, anotherReleaseKeyID} {
+			err := VerifyKnowledgePackage(tc.sum, tc.signature, keyID)
+			if !errors.Is(err, ErrPackageSignatureInvalid) || errors.Is(err, ErrPackageSignedByAnotherKey) {
+				t.Errorf("%s under key ID %x: %v, want ErrPackageSignatureInvalid alone", name, keyID, err)
+			}
+		}
+	}
 }
 
 // benchmarks for performance testing

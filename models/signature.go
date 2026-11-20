@@ -2,13 +2,26 @@ package models
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
 	"crypto/sha512"
 	"database/sql/driver"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
 	"os"
+)
+
+var (
+	// ErrPackageSignatureInvalid is a knowledge package whose signature does not verify under
+	// the release key of this build. Every refusal of VerifyKnowledgePackage matches it.
+	ErrPackageSignatureInvalid = errors.New("knowledge package signature does not verify")
+
+	// ErrPackageSignedByAnotherKey is a refusal whose envelope header names a release key
+	// other than this build's, as after the release key was replaced: the package verifies
+	// only under a build that knows the new key.
+	ErrPackageSignedByAnotherKey = fmt.Errorf("%w: signed by another release key", ErrPackageSignatureInvalid)
 )
 
 type SignatureValue string
@@ -160,4 +173,34 @@ func (r *signatureReader) Read(p []byte) (n int, err error) {
 
 func (r *signatureReader) Valid() error {
 	return r.s.ValidateHash(r.h.Sum(nil))
+}
+
+// ReleaseKeyID names the release key compiled into this build: the first 8 bytes of the
+// SHA-256 of its public key. The server records the same ID for every knowledge package it
+// signs, and the envelope header of the package carries it.
+func ReleaseKeyID() [8]byte {
+	sum := sha256.Sum256(getSignaturePublicKey())
+	return [8]byte(sum[:8])
+}
+
+// VerifyKnowledgePackage verifies signature, the 64 bytes an envelope header carries, over
+// KnowledgePackageDigest of packageSHA512 under the one release key compiled into this
+// build. keyID, the key ID of the same header, never picks a key and is not looked at when
+// the signature verifies: a refusal is ErrPackageSignedByAnotherKey when keyID is not
+// ReleaseKeyID, and ErrPackageSignatureInvalid when it is or when the hash or the signature
+// is not of its length.
+func VerifyKnowledgePackage(packageSHA512, signature []byte, keyID [8]byte) error {
+	if len(packageSHA512) != sha512.Size {
+		return fmt.Errorf("%w: a SHA-512 of %d bytes", ErrPackageSignatureInvalid, len(packageSHA512))
+	}
+	if len(signature) != ed25519.SignatureSize {
+		return fmt.Errorf("%w: a signature of %d bytes", ErrPackageSignatureInvalid, len(signature))
+	}
+	if ed25519.Verify(getSignaturePublicKey(), KnowledgePackageDigest(packageSHA512), signature) {
+		return nil
+	}
+	if own := ReleaseKeyID(); keyID != own {
+		return fmt.Errorf("%w: key ID %x, this build's is %x", ErrPackageSignedByAnotherKey, keyID, own)
+	}
+	return ErrPackageSignatureInvalid
 }

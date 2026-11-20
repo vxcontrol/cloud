@@ -120,7 +120,7 @@ func (c *Client) DownloadModule(ctx context.Context, info models.LicenseModuleIn
 }
 
 // refusal gives the refusals of a route, by their codes, the errors of this package. The
-// SDK maps a code it does not know to no error of its own: the error matches
+// SDK maps a code it does not know to no sentinel: the error matches
 // sdk.ErrRequestFailed and its text begins with the code.
 func refusal(err error, codes map[string]error) error {
 	if !errors.Is(err, sdk.ErrRequestFailed) {

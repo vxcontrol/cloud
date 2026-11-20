@@ -22,6 +22,11 @@ const (
 	// published version"; it is meaningless as an installer version.
 	semverRegexString   = `^(([0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?)|latest)$`
 	semverexRegexString = `^(((v)?[0-9]+\.[0-9]+(\.[0-9]+)?(\.[0-9]+)?(-[a-zA-Z0-9-]+)?)|latest)$`
+
+	// strictSemverRegexString is the version of a content package: the semver core,
+	// without leading zeros, with no revision and no build metadata. Packages are
+	// compared and ordered by it, so "latest" or "2.1" would name no package.
+	strictSemverRegexString = `^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`
 )
 
 var (
@@ -137,6 +142,7 @@ func init() {
 	validate = validator.New()
 	_ = validate.RegisterValidation("semver", templateValidatorString(semverRegexString))
 	_ = validate.RegisterValidation("semverex", templateValidatorString(semverexRegexString))
+	_ = validate.RegisterValidation("strictsemver", templateValidatorString(strictSemverRegexString))
 	_ = validate.RegisterValidation("filecomp", fileComponentValidator())
 	_ = validate.RegisterValidation("valid", deepValidator())
 
@@ -184,6 +190,15 @@ func init() {
 
 	// product.go — what a running product tells the service about itself
 	_, _ = reflect.ValueOf(ProductUpdateRequest{}).Interface().(IValid)
+
+	// content.go — the cloud content a running product reports in its check
+	_, _ = reflect.ValueOf(ContentKind("")).Interface().(IValid)
+	_, _ = reflect.ValueOf(ContentObjectKind("")).Interface().(IValid)
+	_, _ = reflect.ValueOf(ContentObjectReason("")).Interface().(IValid)
+	_, _ = reflect.ValueOf(ContentFailure{}).Interface().(IValid)
+	_, _ = reflect.ValueOf(ContentComponentInfo{}).Interface().(IValid)
+	_, _ = reflect.ValueOf(ContentReason("")).Interface().(IValid)
+	_, _ = reflect.ValueOf(ContentUpdate{}).Interface().(IValid)
 
 	// license.go — what a licensed installation is told of its licence
 	_, _ = reflect.ValueOf(LicenseQuota{}).Interface().(IValid)

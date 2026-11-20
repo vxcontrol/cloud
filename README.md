@@ -550,7 +550,7 @@ if moved || leftAnswering {
 - **`UpdatedAt` moves with the conversation** — a question asked, a call of the model — to the microsecond, and is absent before the first question; the answer of a turn is written after its last move. The messages (`SupportIssueMessagesResponse`) are the questions (`input`), the steps of the assistant and its answers (`done`), `[]` before the first question, never null. A stream carries the answer as `content` and `update` events, not as a `done` message; after a stream that was cut, wait for `processed` and read the messages: they hold what the turn got to answer.
 - **A question is taken only while the issue is `processed`**, one at a time whoever sends it. At any other time it is refused before the stream begins with the code `Support.Busy`, and the refusal costs no quota: wait for `processed` and ask again. The status is a hint, not a gate: a question sent while the status cannot be read is judged by the server.
 - **An issue belongs to the licence that created it**, not to the installation that sent it: every installation of the licence reads it and asks about it, also after the key of the licence was regenerated. An issue of another licence is `Support.NotFound`, as one that does not exist. A licence whose features do not include `support` is refused on all four endpoints, as `sdk.ErrForbidden` or as `sdk.ErrQuotaBlocked`: read both as support not served, not as a failure to retry.
-- **The codes of support are not sentinels of the SDK.** `Support.NotFound` (404), `Support.Busy` (409), `Support.InvalidRequest` (400, a request that cannot be read) and `Support.InvalidData` (500, a request that is not valid) reach the caller as an error that matches `sdk.ErrRequestFailed` and whose message begins with the code (`Support.Busy: request execution failed`); inside a stream the code is the `Code` of the `*sse.Error`. `errors.Is(err, sdk.ErrNotFound)` is false for an unknown issue.
+- **The codes of support are not sentinels of the SDK.** `Support.NotFound` (404), `Support.Busy` (409), `Support.InvalidRequest` (400, a request that cannot be read) and `Support.InvalidData` (500, a request that is not valid) reach the caller as a `*sdk.RefusalError` whose `Code` is the code: it matches `sdk.ErrRequestFailed` and its message begins with the code (`Support.Busy: request execution failed`); inside a stream the code is the `Code` of the `*sse.Error`. `errors.Is(err, sdk.ErrNotFound)` is false for an unknown issue.
 - **Poll the status sparingly.** It has rate limits of its own per licence and, on some tiers, a quota of its own, apart from those of the questions and the messages; the licence status does not report it. Poll it while the issue is `processing` or `answering` — every 30 seconds is enough — and seldom otherwise, and after a `*sdk.RateLimitError` or a `*sdk.QuotaError` not before `sdk.RetryAfterOf(err)`.
 
 ## Call Function Types
@@ -657,11 +657,12 @@ The SDK defines three layers of errors:
 2. **Wrapper types** — carry extra fields, extractable with `errors.As`:
    - `*sdk.RateLimitError` — wraps RPM/RPH/RPD/general rate-limit sentinels and carries the server-advertised `Retry-After` cooldown
    - `*sdk.QuotaError` — wraps license-tier quota sentinels (`Blocked`, `Daily`, `Monthly`) and carries the `Retry-After` reset cooldown
+   - `*sdk.RefusalError` — a code the SDK maps to no sentinel, of one route or of a newer server: carries the `Code` and the `Retry-After` of the refusal, matches `sdk.ErrRequestFailed`, and is never retried
 3. **Joined context errors** — when a context is cancelled during back-off, the SDK returns `fmt.Errorf("%w: %w", ctx.Err(), lastRateLimitErr)`, preserving both the context error and the rate-limit wrapper
 
 ### RetryAfterOf Helper
 
-Use `sdk.RetryAfterOf(err)` to extract the server-suggested retry delay from any error, without needing to type-assert to `*RateLimitError` or `*QuotaError` directly:
+Use `sdk.RetryAfterOf(err)` to extract the server-suggested retry delay from any error, without needing to type-assert to `*RateLimitError`, `*QuotaError` or `*RefusalError` directly:
 
 ```go
 response, err := client.UpdatesCheck(ctx, data)
@@ -737,7 +738,7 @@ The `calculateWaitTime` logic now **prefers the server-advertised `Retry-After`*
 ```go
 data, err := api.QueryThreats(ctx, []byte(threatQuery))
 if err != nil {
-    // Check for server-suggested retry delay first (works for both RateLimitError and QuotaError)
+    // Check for server-suggested retry delay first (works for RateLimitError, QuotaError and RefusalError)
     if wait := sdk.RetryAfterOf(err); wait > 0 {
         log.Printf("server suggests waiting %s before retry", wait)
     }
@@ -1072,14 +1073,14 @@ response, err := client.UpdatesCheck(ctx, requestData)
 | `sdk.ErrQuotaExceededMonthly` | Fatal | No (Retry-After via `*QuotaError`) | Monthly quota exhausted |
 | `sdk.ErrRequestClockSkew` | Fatal | No | The host clock is outside the window the server accepts; `*ClockSkewError` carries the server's time (`ServerTime`) and `Skew()` |
 
-The update and package endpoints refuse some calls with codes of their own, which the SDK maps to no sentinel: the error matches `sdk.ErrRequestFailed` under `errors.Is` and its message begins with the code. Neither is retried.
+The update and package endpoints refuse some calls with codes of their own, which the SDK maps to no sentinel: the error is a `*sdk.RefusalError` whose `Code` is the code, it matches `sdk.ErrRequestFailed` under `errors.Is`, and its message begins with the code. Neither is retried.
 
 | Server Code | HTTP | Description |
 |-------------|------|-------------|
 | `Updates.InvalidRequest` | 400 | The request cannot be read or is not valid |
 | `Updates.NotFound` | 404 | The package asked for does not exist |
 
-> **Tip:** Use `sdk.RetryAfterOf(err)` to extract the server-suggested cooldown from any error, regardless of whether it is a `*RateLimitError` or `*QuotaError` or wrapped further in a context error.
+> **Tip:** Use `sdk.RetryAfterOf(err)` to extract the server-suggested cooldown from any error, regardless of whether it is a `*RateLimitError`, a `*QuotaError` or a `*RefusalError`, or wrapped further in a context error.
 
 ## Available Models
 
@@ -1106,6 +1107,18 @@ The SDK provides strongly-typed models for all API interactions:
 - `ImageUpdate` / `FileUpdate`: One resolved artefact — the reference/package to pull or download, its digests or hash, and whether it is pinned to a curated release.
 - `ReleaseNote`: One curated release crossed by an update, with its own changelog and release notes.
 - `ComponentAction` / `ComponentReason` / `StackResolution` / `StackStatus`: The shared vocabulary describing what to do with an artefact and why — see [`models/answer.go`](models/answer.go).
+
+### Content Component Models
+- `ContentComponentInfo`: What an installation reports of one kind of cloud content in `ProductUpdateRequest.Components`, at most `MaxContentComponents`: the active package (`FileHash`, and the `Tier`, `Version` and `PackageID` of its line, which need a `FileHash`), the highest package `Schema` the build reads, `LeaseNotAfter`, the number of invalid objects (`Errors`) and the first `MaxContentFailures` objects not taken (`Failed`, each a `ContentFailure`). Call `Fit`, then `Valid`, and leave out a component that still fails rather than the request: `ProductUpdateRequest.Valid` only counts the components. See "Content Component Format" in [API.md](API.md#content-component-format).
+- `ContentKind` (`knowledge`), `ContentObjectKind` and `ContentObjectReason`: closed vocabularies; a value outside them fails its component, not the request.
+- `MaxContentComponentBytes`: a component is at most 3072 bytes as `json.Marshal` writes it, each `<`, `>` and `&` counted as six bytes.
+- `ContentUpdate`: The answer to one component in `ProductUpdateResponse.Components`, one each and in the order of the request: an `Action`, a `ContentReason`, the target package (`Tier`, `Version`, `PackageID`, `FileHash`, the `Size` of the envelope, the `PlainSize` of the ZIP, its `Schema`, `Summary` and `PublishedAt`) and, on `current` alone, a renewed `Lease` with `LeaseIssuedAt` and `LeaseNotAfter`. `ProductUpdateResponse.Valid` checks none of them: call `Valid` on each and ignore one that fails. See "Content Answer Format" in [API.md](API.md#content-answer-format).
+- `ContentReason`: a closed vocabulary of its own, apart from `ComponentReason`: `invalid_component`, `temporarily_unavailable`, `not_licensed`, `held`, `not_published` and `schema_unsupported` explain an `unknown`; `withdrawn`, `tier_changed`, `reissued` and `new_version` what moved the target of an upgrade or a downgrade.
+- `KnowledgePackageMaxSize`, `KnowledgeEnvelopeMaxSize`, `MaxContentLeaseBytes`, `MaxContentSummaryRunes`: a plain ZIP of at most 64 MiB, its envelope of at most 64 MiB + 20 KiB, a lease of at most 256 bytes and a summary of at most 200 runes.
+
+### Knowledge Package Models
+- `KnowledgePackageDigest`: the digest the signature of a knowledge package covers, `SHA-512("pentagi/knowledge-package/v1\x00" ‖ SHA-512(zip))` of its plain ZIP.
+- `VerifyKnowledgePackage`: verifies the signature an envelope header carries with the one release key compiled into the SDK. `ReleaseKeyID()`, the first 8 bytes of the SHA-256 of that key, never selects a key: a refusal is `ErrPackageSignedByAnotherKey` when the key ID of the header is another, else `ErrPackageSignatureInvalid`, which every refusal matches. See "Knowledge Package Signature" in [API.md](API.md#knowledge-package-signature).
 
 ### Package Service Models
 - `PackageInfoRequest` / `PackageInfoResponse`: Get package metadata. Only components delivered as files (`ComponentType.IsFileComponent()`) have a package to request.

@@ -147,6 +147,21 @@ func (e *ClockSkewError) Error() string {
 
 func (e *ClockSkewError) Unwrap() error { return ErrRequestClockSkew }
 
+// RefusalError is a refusal whose code maps to no error of the SDK: a code of one
+// route, which the package of that route gives its meaning, or a code of a newer
+// server. Code is the code as the server sent it; RetryAfter is the wait the refusal
+// asked for, from its Retry-After header or the retry_after of an error event, and
+// zero when it asked for none. It matches ErrRequestFailed and is never retried.
+type RefusalError struct {
+	Code       string
+	RetryAfter time.Duration
+}
+
+// Error leaves RetryAfter out: callers read the code from the start of the text.
+func (e *RefusalError) Error() string { return e.Code + ": " + ErrRequestFailed.Error() }
+
+func (e *RefusalError) Unwrap() error { return ErrRequestFailed }
+
 // hostClock is the wall clock of the host, a variable so that a test can fix it.
 var hostClock = time.Now
 
@@ -172,6 +187,10 @@ func RetryAfterOf(err error) time.Duration {
 	var qe *QuotaError
 	if errors.As(err, &qe) && qe.RetryAfter > 0 {
 		return qe.RetryAfter
+	}
+	var re *RefusalError
+	if errors.As(err, &re) && re.RetryAfter > 0 {
+		return re.RetryAfter
 	}
 	return 0
 }
@@ -243,8 +262,8 @@ func parseServerError(statusCode int, header http.Header, body []byte) error {
 // carries one. It is what a call returns for a refusal answered before the response
 // began, and what a reader of an event stream returns for a refusal reported inside
 // the stream, so that errors.Is and errors.As give one answer for both. A code this
-// version does not know is ErrRequestFailed: never retried, whatever a newer server
-// meant by it.
+// version does not know is a *RefusalError that keeps the code and the cooldown: never
+// retried, whatever a newer server meant by it.
 func ErrorFromCode(code string, retryAfter time.Duration) error {
 	switch code {
 	case "BadGateway":
@@ -276,7 +295,7 @@ func ErrorFromCode(code string, retryAfter time.Duration) error {
 	case "RequestClockSkew":
 		return &ClockSkewError{}
 	default:
-		return fmt.Errorf("%s: %w", code, ErrRequestFailed)
+		return &RefusalError{Code: code, RetryAfter: retryAfter}
 	}
 }
 

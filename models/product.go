@@ -48,11 +48,21 @@ type ProductUpdateRequest struct {
 
 	// Info is the state document, at most MaxProductInfoBytes.
 	Info json.RawMessage `json:"info" validate:"required"`
+
+	// Components reports the cloud content the installation holds, at most
+	// MaxContentComponents. Valid counts them and checks none: a component the
+	// service cannot read costs that component its answer, not the product its
+	// check, so the sender checks each with ContentComponentInfo.Valid and drops the
+	// ones that fail.
+	Components []ContentComponentInfo `json:"components,omitempty"`
 }
 
 func (p ProductUpdateRequest) Valid() error {
 	if err := validate.Struct(p); err != nil {
 		return err
+	}
+	if len(p.Components) > MaxContentComponents {
+		return fmt.Errorf("a request reports at most %d content components, not %d", MaxContentComponents, len(p.Components))
 	}
 	return validProductInfo(p.Info)
 }
@@ -104,6 +114,12 @@ type ProductUpdateResponse struct {
 	// what this installation has. It is what a development build, a private
 	// rebuild, or an image published before the version label existed gets.
 	Identified bool `json:"identified"`
+
+	// Components answers the components of the request, one answer each and in
+	// their order. Valid checks none of them: an answer the client cannot read
+	// costs that content its answer, not the product its update, so the caller
+	// checks each with ContentUpdate.Valid and ignores the ones that fail.
+	Components []ContentUpdate `json:"components,omitempty"`
 }
 
 func (p ProductUpdateResponse) Valid() error {

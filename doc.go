@@ -71,8 +71,9 @@
 //   - Ed25519 package-integrity validation (models/signature.go)
 //   - Stable machine identification for installation tracking
 //   - Client-side PII/secrets anonymizer an application may apply before sending
-//   - Structured rate-limit and quota errors (*RateLimitError / *QuotaError) with
-//     server-advertised Retry-After; use RetryAfterOf(err) to extract it
+//   - Structured rate-limit, quota and unmapped refusal errors (*RateLimitError /
+//     *QuotaError / *RefusalError) with server-advertised Retry-After; use
+//     RetryAfterOf(err) to extract it
 //
 // Type Safety:
 //   - 24 strongly-typed function patterns covering all request/response scenarios

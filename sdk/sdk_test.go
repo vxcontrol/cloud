@@ -465,6 +465,7 @@ func TestRetryAfterOf(t *testing.T) {
 		{"RateLimitError with zero RetryAfter", &RateLimitError{
 			Err: ErrTooManyRequestsRPM, Scope: RateLimitScopeRPM, RetryAfter: 0}, 0,
 		},
+		{"RefusalError with zero RetryAfter", &RefusalError{Code: "SomethingNewer"}, 0},
 
 		// server hint carried in *RateLimitError
 		{"RPM with RetryAfter", &RateLimitError{
@@ -498,6 +499,10 @@ func TestRetryAfterOf(t *testing.T) {
 			Err: ErrTooManyRequestsRPM, Scope: RateLimitScopeRPM, RetryAfter: 55 * time.Second}), 55 * time.Second,
 		},
 		{"context deadline alone", fmt.Errorf("%w", context.DeadlineExceeded), 0},
+
+		// the error the package of a route makes of a code the SDK does not map
+		{"RefusalError joined by its route", fmt.Errorf("%w: %w", errors.New("key service unavailable"),
+			&RefusalError{Code: "SomethingNewer", RetryAfter: 42 * time.Second}), 42 * time.Second},
 
 		// parseServerError produces these via http.Header with Retry-After
 		{"parseServerError RPM", parseServerError(429, func() http.Header {
@@ -929,10 +934,116 @@ func TestErrorFromCode_GivesTheErrorOfARefusalAnsweredBeforeTheResponse(t *testi
 		t.Errorf("the cooldown of a rate refusal: got %v", got)
 	}
 
-	// a code of a newer server is a failure of the request and is never sent again
-	unknown := ErrorFromCode("SomethingNewer", time.Second)
-	if !errors.Is(unknown, ErrRequestFailed) || isTemporaryError(unknown) {
-		t.Errorf("an unknown code: got %v, temporary %v", unknown, isTemporaryError(unknown))
+	// a code of a route or of a newer server keeps the code and the wait, and its text is
+	// the one callers read the code from
+	for _, tc := range []struct {
+		name    string
+		unknown error
+		wait    time.Duration
+	}{
+		{
+			name: "before the response",
+			unknown: parseServerError(http.StatusServiceUnavailable, http.Header{"Retry-After": {"42"}},
+				[]byte(`{"status":"error","code":"SomethingNewer"}`)),
+			wait: 42 * time.Second,
+		},
+		{name: "inside the stream", unknown: ErrorFromCode("SomethingNewer", 42*time.Second), wait: 42 * time.Second},
+		{
+			name: "before the response without a wait",
+			unknown: parseServerError(http.StatusConflict, http.Header{},
+				[]byte(`{"status":"error","code":"SomethingNewer"}`)),
+		},
+		{name: "inside the stream without a wait", unknown: ErrorFromCode("SomethingNewer", 0)},
+	} {
+		var refusal *RefusalError
+		if !errors.As(tc.unknown, &refusal) || refusal.Code != "SomethingNewer" {
+			t.Errorf("%s: got %#v, want a *RefusalError of SomethingNewer", tc.name, tc.unknown)
+		}
+		if got := RetryAfterOf(tc.unknown); got != tc.wait {
+			t.Errorf("%s: the wait is %v, want %v", tc.name, got, tc.wait)
+		}
+		if got := tc.unknown.Error(); got != "SomethingNewer: request execution failed" {
+			t.Errorf("%s: the text is %q", tc.name, got)
+		}
+		if !errors.Is(tc.unknown, ErrRequestFailed) || isTemporaryError(tc.unknown) {
+			t.Errorf("%s: got %v, temporary %v", tc.name, tc.unknown, isTemporaryError(tc.unknown))
+		}
+	}
+}
+
+// A refusal whose code the SDK does not map reaches the caller of a call with its code
+// and its wait after one attempt, whichever of the ticket and the call was refused.
+func TestSDK_Call_KeepsTheCodeAndWaitOfARefusalItDoesNotMap(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		atTicket  bool
+		wantCalls int32
+	}{
+		{name: "refused at the ticket", atTicket: true, wantCalls: 0},
+		{name: "refused at the call", wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockSrv := newMockServer()
+
+			var tickets, calls atomic.Int32
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				atTicket := strings.HasPrefix(r.URL.Path, defaultTicketPath)
+				if atTicket {
+					tickets.Add(1)
+				} else {
+					calls.Add(1)
+				}
+				if atTicket && !tc.atTicket {
+					mockSrv.handler(w, r)
+					return
+				}
+				w.Header().Set("Retry-After", "42")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"status":"error","code":"SomethingNewer"}`))
+			}))
+			defer server.Close()
+
+			installationID, err := uuid.Parse(mockSrv.ticketsByName["valid_success"].InstallationID)
+			if err != nil {
+				t.Fatalf("invalid InstallationID: %v", err)
+			}
+
+			var call CallReqRespBytes
+			transport := DefaultTransport()
+			transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+			err = Build([]CallConfig{{
+				Calls:  []any{&call},
+				Host:   strings.TrimPrefix(server.URL, "https://"),
+				Name:   "valid_success",
+				Path:   "/api/v1/updates/check",
+				Method: CallMethodGET,
+			}},
+				withServerPublicKey(mockSrv.getPublicKey()),
+				WithInstallationID([16]byte(installationID)),
+				WithPowTimeout(2*time.Second),
+				WithMaxRetries(3),
+				WithTransport(transport))
+			if err != nil {
+				t.Fatalf("Build failed: %v", err)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+
+			_, err = call(ctx)
+			var refusal *RefusalError
+			if !errors.As(err, &refusal) || refusal.Code != "SomethingNewer" {
+				t.Fatalf("got %v, want a *RefusalError of SomethingNewer", err)
+			}
+			if got := RetryAfterOf(err); got != 42*time.Second {
+				t.Errorf("the wait is %v", got)
+			}
+			if tickets.Load() != 1 || calls.Load() != tc.wantCalls {
+				t.Errorf("%d tickets and %d calls were sent: a refusal the SDK does not map is not retried",
+					tickets.Load(), calls.Load())
+			}
+		})
 	}
 }
 

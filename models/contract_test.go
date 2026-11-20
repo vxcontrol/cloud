@@ -1,6 +1,7 @@
 package models
 
 import (
+	"bytes"
 	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
@@ -555,6 +556,37 @@ func TestTheAnswerVocabulariesAreSpelledTheSameOnBothSides(t *testing.T) {
 			// the events of the stream itself belong to the sdk/sse package
 			rejected: []string{"start", "heartbeat", "error", "done", "complete", "delta", ""},
 			valid:    func(v string) error { return SupportStreamEvent(v).Valid() },
+		},
+		"ContentKind": {
+			accepted: []string{"knowledge"},
+			// engine-scenario is a file component today and a content kind only once a build knows it
+			rejected: []string{"engine-scenario", "knowledge_base", "Knowledge", ""},
+			valid:    func(v string) error { return ContentKind(v).Valid() },
+		},
+		"ContentObjectKind": {
+			accepted: []string{"task_template", "report_template", "agent_profile", "agent_plugin"},
+			// the directories of a package are not the kinds of its objects
+			rejected: []string{"task_templates", "agent_plugins", "plugin", "profile", ""},
+			valid:    func(v string) error { return ContentObjectKind(v).Valid() },
+		},
+		"ContentObjectReason": {
+			accepted: []string{
+				"validation_failed", "hash_mismatch", "reserved_id", "profile_id_taken",
+				"requires_newer_product", "unsupported_format", "registry_limit", "name_taken",
+			},
+			// the states of an object and of a file are not reasons of an object
+			rejected: []string{"invalid", "skipped", "shadowed", "integrity_failed", "signature_invalid", ""},
+			valid:    func(v string) error { return ContentObjectReason(v).Valid() },
+		},
+		"ContentReason": {
+			accepted: []string{
+				"invalid_component", "temporarily_unavailable", "not_licensed", "held", "not_published",
+				"schema_unsupported", "withdrawn", "tier_changed", "reissued", "new_version",
+			},
+			// a ComponentReason explains an artefact, and the refusals of a download and the
+			// states of a file are the installation's own
+			rejected: []string{"tag_not_published", "component_not_tracked", "not_current", "expired", "Held", ""},
+			valid:    func(v string) error { return ContentReason(v).Valid() },
 		},
 		"SupportIssueStatus": {
 			accepted: []string{"processing", "processed", "answering"},
@@ -1153,6 +1185,490 @@ func TestProductUpdateRequestLeavesTheStrategyOptional(t *testing.T) {
 	request.Strategy = UpdateStrategyStable
 	if err := request.Valid(); err != nil {
 		t.Fatalf("a named strategy must validate: %v", err)
+	}
+}
+
+// GoldenProductUpdateRequestWithContent is the product check of an installation that
+// holds a knowledge package, exactly as this package writes it once compacted. The
+// server keeps a copy of this literal and asserts its own model accepts it: change
+// one, change the other.
+const GoldenProductUpdateRequestWithContent = `{
+  "schema": 1,
+  "version": "1.4.2",
+  "os": "linux",
+  "arch": "amd64",
+  "binary_hash": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "strategy": "stable",
+  "info": {"schema": 1, "version": "1.4.2"},
+  "components": [
+    {
+      "kind": "knowledge",
+      "file_hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "tier": "pro",
+      "version": "1.4.0",
+      "package_id": 41,
+      "schema": 1,
+      "lease_not_after": "2026-12-20T10:00:00Z",
+      "errors": 1,
+      "failed": [
+        {"kind": "agent_plugin", "key": "nmap-recon", "reason": "validation_failed"},
+        {"kind": "report_template", "key": "pentest-report", "reason": "requires_newer_product"},
+        {"kind": "agent_profile", "key": "web-auditor", "reason": "name_taken"}
+      ]
+    }
+  ]
+}`
+
+// goldenContentComponentAtTheLimit is a component of exactly 3072 bytes as this
+// package writes it, each < as the six bytes \u003c. The server keeps a copy and
+// accepts it, and refuses it with one byte more.
+var goldenContentComponentAtTheLimit = `{"kind":"knowledge","file_hash":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","tier":"enterprise","version":"1.4.0","package_id":41,"schema":1,"lease_not_after":"2026-12-20T10:00:00Z","errors":2,"failed":[` +
+	`{"kind":"report_template","key":"` + strings.Repeat(`\u003c`, 64) + `","reason":"requires_newer_product"},` +
+	`{"kind":"report_template","key":"` + strings.Repeat(`\u003c`, 64) + `","reason":"requires_newer_product"},` +
+	`{"kind":"report_template","key":"` + strings.Repeat(`\u003c`, 13) + strings.Repeat("a", 47) + `","reason":"requires_newer_product"},` +
+	strings.Repeat(`{"kind":"report_template","key":"`+strings.Repeat("a", 64)+`","reason":"requires_newer_product"},`, 12) +
+	`{"kind":"report_template","key":"` + strings.Repeat("a", 64) + `","reason":"requires_newer_product"}` +
+	`]}`
+
+func TestProductUpdateRequestWithContentMatchesTheGoldenWireForm(t *testing.T) {
+	var request ProductUpdateRequest
+	decoder := json.NewDecoder(strings.NewReader(GoldenProductUpdateRequestWithContent))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		t.Fatalf("the golden request must decode into the model: %v", err)
+	}
+	if err := request.Valid(); err != nil {
+		t.Fatalf("the golden request must pass validation: %v", err)
+	}
+	if len(request.Components) != 1 {
+		t.Fatalf("the golden request carries one component, not %d", len(request.Components))
+	}
+	component := request.Components[0]
+	if err := component.Valid(); err != nil {
+		t.Fatalf("the golden component must pass validation: %v", err)
+	}
+
+	if component.Kind != ContentKindKnowledge {
+		t.Errorf("kind lost: %q", component.Kind)
+	}
+	if component.FileHash == nil || *component.FileHash != "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" {
+		t.Errorf("file_hash lost: %v", component.FileHash)
+	}
+	if component.Tier != "pro" || component.Version == nil || *component.Version != "1.4.0" || component.PackageID != 41 {
+		t.Errorf("the line of the package was lost: %q %v %d", component.Tier, component.Version, component.PackageID)
+	}
+	if component.Schema != 1 {
+		t.Errorf("schema lost: %d", component.Schema)
+	}
+	if component.LeaseNotAfter == nil || !component.LeaseNotAfter.Equal(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("lease_not_after lost: %v", component.LeaseNotAfter)
+	}
+	if component.Errors != 1 {
+		t.Errorf("errors lost: %d", component.Errors)
+	}
+	want := []ContentFailure{
+		{Kind: ContentObjectKindAgentPlugin, Key: "nmap-recon", Reason: ContentObjectReasonValidationFailed},
+		{Kind: ContentObjectKindReportTemplate, Key: "pentest-report", Reason: ContentObjectReasonRequiresNewerProduct},
+		{Kind: ContentObjectKindAgentProfile, Key: "web-auditor", Reason: ContentObjectReasonNameTaken},
+	}
+	if !reflect.DeepEqual(component.Failed, want) {
+		t.Errorf("failed lost:\n got  %+v\n want %+v", component.Failed, want)
+	}
+
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatalf("the request must re-encode: %v", err)
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(GoldenProductUpdateRequestWithContent)); err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != compact.String() {
+		t.Errorf("this package does not write the golden request:\n got  %s\n want %s", encoded, compact.String())
+	}
+	var round ProductUpdateRequest
+	if err := json.Unmarshal(encoded, &round); err != nil {
+		t.Fatalf("the re-encoded request must decode: %v", err)
+	}
+	if !reflect.DeepEqual(round.Components, request.Components) {
+		t.Errorf("the components did not survive a round trip:\n before %+v\n after  %+v", request.Components, round.Components)
+	}
+}
+
+func TestProductUpdateRequestCountsItsComponentsAndChecksNoneOfThem(t *testing.T) {
+	var request ProductUpdateRequest
+	if err := json.Unmarshal([]byte(GoldenProductUpdateRequestWithContent), &request); err != nil {
+		t.Fatal(err)
+	}
+	if len(request.Components) != 1 {
+		t.Fatalf("the golden request decodes to %d components, not 1", len(request.Components))
+	}
+	component := request.Components[0]
+
+	request.Components = []ContentComponentInfo{component, component, component, component}
+	if err := request.Valid(); err != nil {
+		t.Errorf("four components are refused: %v", err)
+	}
+
+	request.Components = append(request.Components, component)
+	if err := request.Valid(); err == nil || !strings.Contains(err.Error(), "at most 4 content components, not 5") {
+		t.Errorf("five components are not refused for their number: %v", err)
+	}
+
+	unreadable := ContentComponentInfo{Kind: "engine-scenario", Version: new("latest")}
+	if unreadable.Valid() == nil {
+		t.Fatal("the unreadable component passes its own check")
+	}
+	request.Components = []ContentComponentInfo{component, unreadable}
+	if err := request.Valid(); err != nil {
+		t.Errorf("an unreadable component costs the product its check: %v", err)
+	}
+}
+
+// A build too old for content, and a check that reports none, must not write the
+// field at all: a server that predates it may refuse a member it does not know.
+func TestProductUpdateRequestWithoutComponentsWritesNoComponentsMember(t *testing.T) {
+	var request ProductUpdateRequest
+	if err := json.Unmarshal([]byte(GoldenProductUpdateRequest), &request); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "components") {
+		t.Errorf("a request with no components writes the member: %s", encoded)
+	}
+}
+
+// An installation with no package reports the kind and the schema it reads, and
+// nothing else: an absent file_hash is what says there is no package.
+func TestContentComponentOfAFreshInstallWritesOnlyKindAndSchema(t *testing.T) {
+	encoded, err := json.Marshal(ContentComponentInfo{Kind: ContentKindKnowledge, Schema: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != `{"kind":"knowledge","schema":1}` {
+		t.Errorf("a fresh install writes %s", encoded)
+	}
+}
+
+// The server pins the same lists: copy them, not the expression, which can look alike
+// and still disagree.
+func TestTheContentFormsAreSpelledTheSameOnBothSides(t *testing.T) {
+	var request ProductUpdateRequest
+	if err := json.Unmarshal([]byte(GoldenProductUpdateRequestWithContent), &request); err != nil {
+		t.Fatal(err)
+	}
+	if len(request.Components) != 1 {
+		t.Fatalf("the golden request decodes to %d components, not 1", len(request.Components))
+	}
+	for name, form := range map[string]struct {
+		accepted []string
+		rejected []string
+		refused  string
+		set      func(c *ContentComponentInfo, value string)
+	}{
+		"Version": {
+			accepted: []string{"0.0.0", "0.1.0", "1.4.0", "10.0.12", "1.10.100"},
+			rejected: []string{
+				"latest", "2.1", "1.4.0-rc1", "1.4.0+build", "v1.4.0", "1.4.0.1",
+				"01.4.0", "1.04.0", "1.4.00", "",
+			},
+			refused: "'Version' failed on the 'strictsemver' tag",
+			set:     func(c *ContentComponentInfo, value string) { c.Version = &value },
+		},
+		"Tier": {
+			accepted: []string{
+				"nobody", "free", "pro", "enterprise", "p", "pro-2", "pro_plus",
+				"abcdefghijklmnopqrstuvwxyz012345",
+			},
+			rejected: []string{
+				"Pro", "2pro", "-pro", "_pro", "pro plus", "pro.2",
+				"abcdefghijklmnopqrstuvwxyz0123456",
+			},
+			refused: "not a lowercase tier code",
+			set:     func(c *ContentComponentInfo, value string) { c.Tier = value },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, value := range form.accepted {
+				component := request.Components[0]
+				form.set(&component, value)
+				if err := component.Valid(); err != nil {
+					t.Errorf("%s must accept %q — the server accepts it: %v", name, value, err)
+				}
+			}
+			for _, value := range form.rejected {
+				component := request.Components[0]
+				form.set(&component, value)
+				if err := component.Valid(); err == nil || !strings.Contains(err.Error(), form.refused) {
+					t.Errorf("%s must refuse %q with %q, not with %v", name, value, form.refused, err)
+				}
+			}
+		})
+	}
+}
+
+// Four components at the limit beside an Info at the limit must stay under the
+// server's body cap of 32768 bytes, or a valid request is refused whole.
+func TestProductUpdateRequestWithFourComponentsAtTheLimitFitsTheServersBodyCap(t *testing.T) {
+	if len(goldenContentComponentAtTheLimit) != 3072 {
+		t.Fatalf("the golden component is %d bytes, not 3072", len(goldenContentComponentAtTheLimit))
+	}
+	var component ContentComponentInfo
+	decoder := json.NewDecoder(strings.NewReader(goldenContentComponentAtTheLimit))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&component); err != nil {
+		t.Fatalf("the golden component must decode: %v", err)
+	}
+	if err := component.Valid(); err != nil {
+		t.Fatalf("the golden component at the limit must pass validation: %v", err)
+	}
+	written, err := json.Marshal(component)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(written) != goldenContentComponentAtTheLimit {
+		t.Fatalf("this package does not write the bytes the server measures:\n got  %s\n want %s", written, goldenContentComponentAtTheLimit)
+	}
+
+	request := ProductUpdateRequest{
+		Schema:     1,
+		Version:    "1.4.2",
+		OS:         OSTypeLinux,
+		Arch:       ArchTypeAMD64,
+		BinaryHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Strategy:   UpdateStrategyPreview,
+		Info:       json.RawMessage(`{"d":"` + strings.Repeat("a", 16376) + `"}`),
+		Components: []ContentComponentInfo{component, component, component, component},
+	}
+	if err := request.Valid(); err != nil {
+		t.Fatalf("a request at every limit must pass validation: %v", err)
+	}
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := bytes.Count(encoded, []byte(goldenContentComponentAtTheLimit)); n != 4 {
+		t.Errorf("the request carries %d components as the server measures them, not 4", n)
+	}
+	if !bytes.Contains(encoded, []byte(`"info":{"d":"`+strings.Repeat("a", 16376)+`"}`)) {
+		t.Error("the request does not carry the 16384-byte Info as written")
+	}
+	if len(encoded) > 32768 {
+		t.Errorf("a request at every limit is %d bytes, above the server's cap of 32768", len(encoded))
+	}
+}
+
+// goldenContentLease is a lease record of 135 bytes, the length a sealed lease has
+// today, holding the bytes 0 to 134; base64 writes it as 180 characters.
+var goldenContentLease = func() []byte {
+	lease := make([]byte, 135)
+	for i := range lease {
+		lease[i] = byte(i)
+	}
+	return lease
+}()
+
+// goldenContentUpdates are content answers of every action, byte for byte as this
+// package writes them. The server keeps a copy of these literals and asserts its own
+// writer produces them: change one, change the other.
+var goldenContentUpdates = []struct {
+	name   string
+	wire   string
+	answer ContentUpdate
+}{
+	{
+		name: "install",
+		wire: `{"kind":"knowledge","action":"install","tier":"pro","version":"1.4.0","package_id":41,"file_hash":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","size":3881000,"plain_size":3879731,"schema":1,"summary":"Recon plugins and the pentest report template","published_at":"2026-11-20T10:00:00Z"}`,
+		answer: ContentUpdate{
+			Kind: ContentKindKnowledge, Action: ComponentActionInstall,
+			Tier: "pro", Version: new("1.4.0"), PackageID: 41, FileHash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+			Size: 3881000, PlainSize: 3879731, Schema: 1,
+			Summary: "Recon plugins and the pentest report template", PublishedAt: new(time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)),
+		},
+	},
+	{
+		name: "upgrade/withdrawn",
+		wire: `{"kind":"knowledge","action":"upgrade","reason":"withdrawn","tier":"pro","version":"1.6.0","package_id":43,"file_hash":"1605a98181bd5f469e999bbd47873853e21ae5244f953eba8e794471e0b62713","size":2912069,"plain_size":2911040,"schema":1,"published_at":"2026-11-27T10:00:00Z"}`,
+		answer: ContentUpdate{
+			Kind: ContentKindKnowledge, Action: ComponentActionUpgrade, Reason: ContentReasonWithdrawn,
+			Tier: "pro", Version: new("1.6.0"), PackageID: 43, FileHash: "1605a98181bd5f469e999bbd47873853e21ae5244f953eba8e794471e0b62713",
+			Size: 2912069, PlainSize: 2911040, Schema: 1,
+			PublishedAt: new(time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)),
+		},
+	},
+	{
+		name: "downgrade/tier_changed",
+		wire: `{"kind":"knowledge","action":"downgrade","reason":"tier_changed","tier":"free","version":"1.2.0","package_id":17,"file_hash":"732e888fe9457e7a474ce366bb7d55db927d0e3ab1ce5d1e23a558149f678291","size":1049141,"plain_size":1048576,"schema":1,"summary":"Starter templates"}`,
+		answer: ContentUpdate{
+			Kind: ContentKindKnowledge, Action: ComponentActionDowngrade, Reason: ContentReasonTierChanged,
+			Tier: "free", Version: new("1.2.0"), PackageID: 17, FileHash: "732e888fe9457e7a474ce366bb7d55db927d0e3ab1ce5d1e23a558149f678291",
+			Size: 1049141, PlainSize: 1048576, Schema: 1,
+			Summary: "Starter templates",
+		},
+	},
+	{
+		name: "current with a lease",
+		wire: `{"kind":"knowledge","action":"current","file_hash":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","lease":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWG","lease_issued_at":"2026-11-20T10:00:00Z","lease_not_after":"2026-12-20T10:00:00Z"}`,
+		answer: ContentUpdate{
+			Kind: ContentKindKnowledge, Action: ComponentActionCurrent, FileHash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+			Lease:         goldenContentLease,
+			LeaseIssuedAt: new(time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)),
+			LeaseNotAfter: new(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)),
+		},
+	},
+	{
+		name:   "current without a lease",
+		wire:   `{"kind":"knowledge","action":"current","file_hash":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}`,
+		answer: ContentUpdate{Kind: ContentKindKnowledge, Action: ComponentActionCurrent, FileHash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"},
+	},
+	{
+		name:   "unknown/not_published",
+		wire:   `{"kind":"knowledge","action":"unknown","reason":"not_published"}`,
+		answer: ContentUpdate{Kind: ContentKindKnowledge, Action: ComponentActionUnknown, Reason: ContentReasonNotPublished},
+	},
+	{
+		name:   "unknown/held",
+		wire:   `{"kind":"knowledge","action":"unknown","reason":"held"}`,
+		answer: ContentUpdate{Kind: ContentKindKnowledge, Action: ComponentActionUnknown, Reason: ContentReasonHeld},
+	},
+}
+
+func TestContentUpdatesMatchTheGoldenWireForms(t *testing.T) {
+	for _, golden := range goldenContentUpdates {
+		t.Run(golden.name, func(t *testing.T) {
+			var answer ContentUpdate
+			decoder := json.NewDecoder(strings.NewReader(golden.wire))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&answer); err != nil {
+				t.Fatalf("the golden answer must decode into the model: %v", err)
+			}
+			if err := answer.Valid(); err != nil {
+				t.Fatalf("the golden answer must pass validation: %v", err)
+			}
+			if !reflect.DeepEqual(answer, golden.answer) {
+				t.Errorf("the golden answer decodes to\n %+v\n not\n %+v", answer, golden.answer)
+			}
+			encoded, err := json.Marshal(answer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(encoded) != golden.wire {
+				t.Errorf("this package does not write the golden answer:\n got  %s\n want %s", encoded, golden.wire)
+			}
+		})
+	}
+}
+
+// GoldenProductUpdateResponseWithContent answers GoldenProductUpdateRequestWithContent
+// of an installation whose product is current and whose knowledge package is not. The
+// server keeps a copy of this literal: change one, change the other.
+const GoldenProductUpdateResponseWithContent = `{
+  "update": {
+    "stack": "pentagi",
+    "has_update": false,
+    "current_version": "1.4.2",
+    "latest_version": "1.4.2",
+    "images": [
+      {
+        "component": "pentagi",
+        "os": "linux",
+        "arch": "amd64",
+        "action": "current",
+        "pinned": true,
+        "release_version": "1.4.2",
+        "repository": "vxcontrol/pentagi",
+        "tag": "1.4.2",
+        "pull_reference": "vxcontrol/pentagi:1.4.2",
+        "image_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+        "config_hash": "2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    ],
+    "resolution": "release"
+  },
+  "version": "1.4.2",
+  "identified": true,
+  "components": [
+    {
+      "kind": "knowledge",
+      "action": "upgrade",
+      "reason": "new_version",
+      "tier": "pro",
+      "version": "1.5.0",
+      "package_id": 42,
+      "file_hash": "9b090d3e14408590782adaf3d729d82a553724d9a40e32806e13e3bfce90a3fe",
+      "size": 4022419,
+      "plain_size": 4021118,
+      "schema": 1,
+      "summary": "Two report templates and the nmap-recon plugin",
+      "published_at": "2026-11-20T10:00:00Z"
+    }
+  ]
+}`
+
+func TestProductUpdateResponseWithContentMatchesTheGoldenWireForm(t *testing.T) {
+	var answer ProductUpdateResponse
+	decoder := json.NewDecoder(strings.NewReader(GoldenProductUpdateResponseWithContent))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&answer); err != nil {
+		t.Fatalf("the golden response must decode into the model: %v", err)
+	}
+	if err := answer.Valid(); err != nil {
+		t.Fatalf("the golden response must pass validation: %v", err)
+	}
+	if answer.Update == nil || answer.Update.HasUpdate || len(answer.Update.Images) != 1 ||
+		answer.Update.Images[0].Action != ComponentActionCurrent {
+		t.Errorf("the product half was lost: %+v", answer.Update)
+	}
+	if answer.Version == nil || *answer.Version != "1.4.2" || !answer.Identified {
+		t.Errorf("the offered product version was lost: %v %t", answer.Version, answer.Identified)
+	}
+	want := []ContentUpdate{{
+		Kind: ContentKindKnowledge, Action: ComponentActionUpgrade, Reason: ContentReasonNewVersion,
+		Tier: "pro", Version: new("1.5.0"), PackageID: 42, FileHash: "9b090d3e14408590782adaf3d729d82a553724d9a40e32806e13e3bfce90a3fe",
+		Size: 4022419, PlainSize: 4021118, Schema: 1,
+		Summary: "Two report templates and the nmap-recon plugin", PublishedAt: new(time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)),
+	}}
+	if !reflect.DeepEqual(answer.Components, want) {
+		t.Errorf("components decode to\n %+v\n not\n %+v", answer.Components, want)
+	}
+	if err := answer.Components[0].Valid(); err != nil {
+		t.Errorf("the golden content answer must pass validation: %v", err)
+	}
+
+	encoded, err := json.Marshal(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(GoldenProductUpdateResponseWithContent)); err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != compact.String() {
+		t.Errorf("the golden response does not survive a round trip:\n got  %s\n want %s", encoded, compact.String())
+	}
+}
+
+func TestProductUpdateResponseChecksNoneOfItsContentAnswers(t *testing.T) {
+	var answer ProductUpdateResponse
+	if err := json.Unmarshal([]byte(GoldenProductUpdateResponseWithContent), &answer); err != nil {
+		t.Fatal(err)
+	}
+	// The first fails the struct tags of ContentUpdate, the second only a rule Valid holds in code.
+	unreadable := []ContentUpdate{
+		{Kind: "engine-scenario", Action: ComponentActionInstall, FileHash: "abc"},
+		{Kind: ContentKindKnowledge, Action: ComponentActionUnknown},
+	}
+	for _, component := range unreadable {
+		if component.Valid() == nil {
+			t.Fatalf("the unreadable answer %+v passes its own check", component)
+		}
+	}
+	answer.Components = append(answer.Components, unreadable...)
+	if err := answer.Valid(); err != nil {
+		t.Errorf("an unreadable content answer costs the product its update: %v", err)
 	}
 }
 
@@ -2201,6 +2717,32 @@ func TestLicenseModuleDigestMatchesTheServersVectors(t *testing.T) {
 		sum := sha512.Sum512([]byte(vector.module))
 		if got := hex.EncodeToString(LicenseModuleDigest(sum[:])); got != vector.want {
 			t.Errorf("the digest of %q is %s, want %s", vector.module, got, vector.want)
+		}
+	}
+}
+
+// The server pins the same two vectors.
+func TestKnowledgePackageDigestMatchesTheServersVectors(t *testing.T) {
+	for _, vector := range []struct{ pkg, want string }{
+		{"", "87370746af5793be13348f65d3ba80c69959027dced10452872607769af4bd634464be96ed767da9c085ab262e7b8b1f08d372fec126ca7d60a4d81c8f76f8f4"},
+		{"package", "39c5de7611d684301a178e913fcf9a1dce32ad6375e3f226accd759bd7ab2113191978f67fb6f4c7b459a4cf099771f3655a42d7b8226a28690d35e5907125fd"},
+	} {
+		sum := sha512.Sum512([]byte(vector.pkg))
+		if got := hex.EncodeToString(KnowledgePackageDigest(sum[:])); got != vector.want {
+			t.Errorf("the digest of %q is %s, want %s", vector.pkg, got, vector.want)
+		}
+	}
+}
+
+// The module digests are the vectors of TestLicenseModuleDigestMatchesTheServersVectors.
+func TestKnowledgePackageDigestIsNotTheDigestOfALicenseModule(t *testing.T) {
+	for _, vector := range []struct{ input, module string }{
+		{"", "8510595e7bea13d3310d481a993bbae3cd5b464d3cb9be8b24a076571cc1599a9204ba65c6cc126354bcb15eb0554df7d6b30eeb5cb34572995866c6150298a1"},
+		{"module", "ce62c525cd3c44a5ead73f802f55e03b4fcac8d98905e32092310eb651931f7b2a9d4c30054eda3491be58b064a641c018a4a55c7caf59e25757518325a71f5e"},
+	} {
+		sum := sha512.Sum512([]byte(vector.input))
+		if got := hex.EncodeToString(KnowledgePackageDigest(sum[:])); got == vector.module {
+			t.Errorf("the package digest of %q is the module digest %s", vector.input, got)
 		}
 	}
 }

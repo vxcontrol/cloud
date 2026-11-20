@@ -46,7 +46,7 @@ sequenceDiagram
 
 - **PoW System**: Memory-hard challenges whose parameters are set by each ticket, for FPGA resistance
 - **Data Anonymization**: A client-side anonymizer the integrating application may apply before it sends data
-- **Cryptographic Validation**: Ed25519 + SHA-512 signatures validate **package downloads** (over the bare SHA-512) and **license modules** (over `models.LicenseModuleDigest` of their SHA-512); AES-GCM authentication tags protect every request/response chunk
+- **Cryptographic Validation**: Ed25519 + SHA-512 signatures validate **package downloads** (over the bare SHA-512), **license modules** (over `models.LicenseModuleDigest` of their SHA-512) and **knowledge packages** (over `models.KnowledgePackageDigest` of the SHA-512 of their plain ZIP); AES-GCM authentication tags protect every request/response chunk
 - **Type Safety**: 24 strongly-typed call patterns with built-in Go model validation
 - **Streaming Architecture**: Memory-efficient processing with AES-GCM chunk encryption (16KB default)
 
@@ -113,7 +113,7 @@ Before using any API endpoints, ensure you understand and comply with all applic
 - **Call Patterns**: 24 function types handle different request/response scenarios
 - **Data Anonymizer**: Optional client-side PII/secrets masking engine with 300+ patterns
 - **Transport Layer**: HTTP/2 with connection pooling and custom TLS configuration
-- **Cryptographic Engine**: NaCL box (Curve25519) for session-key exchange + AES-128-GCM for body encryption + AES-128-CBC for PoW request signatures; Ed25519 + SHA-512 used only to validate downloads (`models/signature.go`): a package over its bare SHA-512, a license module over `models.LicenseModuleDigest` of its SHA-512 (`models/license.go`)
+- **Cryptographic Engine**: NaCL box (Curve25519) for session-key exchange + AES-128-GCM for body encryption + AES-128-CBC for PoW request signatures; Ed25519 + SHA-512 used only to validate downloads (`models/signature.go`): a package over its bare SHA-512, a license module over `models.LicenseModuleDigest` of its SHA-512 (`models/license.go`), a knowledge package over `models.KnowledgePackageDigest` of the SHA-512 of its plain ZIP (`models/knowledge.go`)
 - **PoW Solver**: Memory-hard algorithm implementation with configurable timeout
 - **License Manager**: Cryptographic license validation and tier enforcement
 
@@ -128,10 +128,11 @@ All API requests and responses use strongly-typed Go models with built-in valida
 - **Update Service**: [models/update.go](models/update.go) - Update checking split by images/files, with a per-component action and the curated releases crossed on the way
 - **Package Service**: [models/package.go](models/package.go) - Package metadata, downloads, signatures
 - **Support Service**: [models/support.go](models/support.go) - Error reporting, AI-powered issue creation and investigation, including the streamed answer form, the status and the conversation of an issue (see [Support Issue Status Format](#support-issue-status-format)), the `SupportIssueDetails` document an issue is reported with and the limits of an issue (see [Support Issue Format](#support-issue-format))
-- **Signature Validation**: [models/signature.go](models/signature.go) - Ed25519 cryptographic signature validation
+- **Signature Validation**: [models/signature.go](models/signature.go), [models/knowledge.go](models/knowledge.go) - Ed25519 cryptographic signature validation, the ID of the release key and the verification of a knowledge package (see [Knowledge Package Signature](#knowledge-package-signature))
 - **Language Models**: [models/llm.go](models/llm.go) - The list of the agents of Cloud LLM (the list object of the OpenAI API, with the bounds and the `supported_parameters` of each agent) and the events of an LLM call (`chunk`, `result`); [llm/](llm/) is the client that speaks the OpenAI API over these calls
 - **Licence Status**: [models/license.go](models/license.go) - The tier of a licence, the features it enables and the share of its quotas used, in whole percent (see [Licence Status Format](#licence-status-format))
 - **Licence Module**: [models/license.go](models/license.go) - The description of the license module served for a licence, `LicenseModuleInfo` (see [Licence Module Format](#licence-module-format)); [licensing/](licensing/) is the client that downloads the module it describes
+- **Content Components**: [models/content.go](models/content.go) - The cloud content an installation reports in its product check, `ContentComponentInfo` with its vocabularies `ContentKind`, `ContentObjectKind` and `ContentObjectReason` (see [Content Component Format](#content-component-format)), and the answer to each, `ContentUpdate` with its vocabulary `ContentReason` (see [Content Answer Format](#content-answer-format))
 - **Response Envelope**: [models/envelope.go](models/envelope.go) - `ParseEnvelope[T]` unwraps the `{"status":…,"data":…}` wrapper every JSON response arrives in
 - **Data Anonymization**: [anonymizer/](anonymizer/) - PII/secrets masking with pattern recognition
 - **System Utilities**: [system/](system/) - Cross-platform installation ID generation and machine identification
@@ -289,14 +290,16 @@ All endpoints return structured error responses. The SDK parses them into typed 
 | `QuotaExceededMonthly` | `*sdk.QuotaError` (Monthly) | No (Retry-After) | Monthly quota exhausted |
 | `RequestClockSkew` | `*sdk.ClockSkewError` (`sdk.ErrRequestClockSkew`) | No | The time of the request, read from the host clock, is outside the window the proxy accepts; the `X-Server-Time` header (RFC 3339) carries the proxy's time, which the error holds as `ServerTime` beside `Skew()` |
 
-The update and package endpoints refuse some calls with codes of their own, which the SDK maps to no sentinel: the error of the call matches `sdk.ErrRequestFailed` under `errors.Is` and its message begins with the code. Neither is retried.
+A code the SDK maps to no sentinel — a code of one route, like those below, or a code of a server newer than the SDK — comes back as a `*sdk.RefusalError`. Its `Code` is the code and its `RetryAfter` the wait the refusal asked for in its `Retry-After` header, zero when it asked for none; `sdk.RetryAfterOf(err)` reads it. It matches `sdk.ErrRequestFailed` under `errors.Is`, its message is the code followed by `: request execution failed`, and the SDK never retries it, whatever the wait. Inside an event stream read with `sdk.ErrorFromCode` the same refusal is an `*sse.Error` whose chain holds the same `*sdk.RefusalError`. The SDK knows no route: the package of a route gives the codes of that route errors of its own.
+
+The update and package endpoints refuse some calls with codes of their own. Neither is retried.
 
 | Server Code | HTTP | Meaning |
 |-------------|------|---------|
 | `Updates.InvalidRequest` | 400 | The request cannot be read or is not valid |
 | `Updates.NotFound` | 404 | The package asked for does not exist |
 
-The support endpoints refuse some calls with codes of their own, which the SDK maps to no sentinel: the error of the call matches `sdk.ErrRequestFailed` under `errors.Is` and its message begins with the code (`Support.Busy: request execution failed`); inside an event stream the code is the `Code` of the `*sse.Error`. None of them is retried.
+The support endpoints refuse some calls with codes of their own, each a `*sdk.RefusalError` (`Support.Busy: request execution failed`); inside an event stream the code is also the `Code` of the `*sse.Error`. None of them is retried.
 
 | Server Code | HTTP | Meaning |
 |-------------|------|---------|
@@ -314,9 +317,7 @@ The download of a licence module refuses with two codes of its own, mapped the s
 
 ### Retry-After Header
 
-Rate-limit and quota responses carry a `Retry-After: <seconds>` header. The SDK embeds it in
-`*RateLimitError.RetryAfter` and `*QuotaError.RetryAfter`. Use `sdk.RetryAfterOf(err)` to read it
-from any error without type-asserting:
+Rate-limit and quota responses carry a `Retry-After: <seconds>` header, and so may the refusal of a route. The SDK embeds it in `*RateLimitError.RetryAfter`, `*QuotaError.RetryAfter` and `*RefusalError.RetryAfter`. Use `sdk.RetryAfterOf(err)` to read it from any error without type-asserting:
 
 ```go
 if wait := sdk.RetryAfterOf(err); wait > 0 {
@@ -670,6 +671,107 @@ When `ready` is false, only `ready` and `retry_after_seconds` are present. `Lice
 The download names the module it expects (`module_id`) and answers its bytes, which `DownloadModule` writes to the caller's writer as they arrive. Their length, their SHA-256 and their signature are checked in the same pass, and a byte past `size` is refused before it is written; a mismatch is `licensing.ErrModuleMismatch`. The module is verified only once its last byte is written, so after any error the writer holds a partial or unverified module: download into a file that is put in place only after `DownloadModule` returned nil. A module the API replaced since its description was given is refused as `License.ModuleSuperseded` (`licensing.ErrModuleSuperseded`): get a new description. The download has no deadline of its own beyond the context of the call.
 
 The download only delivers a module: whether it is one of this licence, and whether it opens, is for the runtime of the module to check. A licence whose key carries `sdk.LicenseFlagOffline` is served like any other; the flag only lets its installation also be given a module by hand. The endpoint counts against no quota and has rate limits of its own per licence: after a `*sdk.RateLimitError` ask again no sooner than `sdk.RetryAfterOf(err)`, and download only a module whose ID is not the one that runs. A licence the API does not serve is refused, either as `Forbidden` or as `QuotaBlocked`.
+
+### Content Component Format
+
+The product check (`pentagi_updates_check`, `POST /api/v1/proxy/updates/pentagi/check`, `models.ProductUpdateRequest`) carries, beside its state document, the cloud content the installation holds: `components`, at most four (`models.MaxContentComponents`), each a `models.ContentComponentInfo`. A request that reports none writes no `components` member at all, so a server that predates the member never sees it.
+
+```json
+{"kind":"knowledge","file_hash":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","tier":"pro","version":"1.4.0","package_id":41,"schema":1,"lease_not_after":"2026-12-20T10:00:00Z","errors":1,"failed":[{"kind":"agent_plugin","key":"nmap-recon","reason":"validation_failed"},{"kind":"report_template","key":"pentest-report","reason":"requires_newer_product"},{"kind":"agent_profile","key":"web-auditor","reason":"name_taken"}]}
+{"kind":"knowledge","schema":1}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `kind` | the kind of content: `knowledge` (`models.ContentKindKnowledge`), the only one so far |
+| `file_hash` | the SHA-256 of the plain ZIP of the active package, 64 lowercase hex digits; absent when no package is active, as on a fresh install |
+| `tier` | the tier of the line of that package, a lowercase code: a letter, then at most 31 letters, digits, `_` or `-` |
+| `version` | the version of the line: `MAJOR.MINOR.PATCH` and nothing else — no leading zeros, no prerelease, no build metadata, never `latest` |
+| `package_id` | the ID of the package |
+| `schema` | the highest package schema the build reads, at least 1; the server offers no package of a higher one |
+| `lease_not_after` | when the lease of the active package ends (RFC 3339); the server renews a lease that ends soon, and only the lease itself bounds what opens |
+| `errors` | how many objects of the active package are invalid: those with the reasons `validation_failed`, `hash_mismatch`, `reserved_id` and `profile_id_taken` |
+| `failed` | the first 16 objects of the active package not taken (`models.MaxContentFailures`): `kind` (`task_template`, `report_template`, `agent_profile`, `agent_plugin`), `key` (at most 64 bytes of UTF-8) and `reason` — the four invalid ones above, `requires_newer_product`, `unsupported_format` and `registry_limit` for an object this build skips, and `name_taken` for one an object of the installation shadows |
+
+`tier`, `version` and `package_id` describe the active package and need a `file_hash`; a `file_hash` alone is valid. A component is at most 3072 bytes (`models.MaxContentComponentBytes`) as `json.Marshal` writes it into the request: compact, with each `<`, `>` and `&` as the six bytes of its `\u00XX` escape, the same measure as `info`. The server measures the bytes of each component as they arrive, which are the same bytes. Four components at the limit and an `info` of 16 KiB stay under the server's body cap of 32 KiB.
+
+A component is checked on its own, never as part of the request. `ProductUpdateRequest.Valid` counts the components and checks none of them; before sending, call `Fit` on each — it keeps the first 16 entries of `failed`, replaces invalid UTF-8 in their keys, cuts each key to 64 bytes on a rune boundary and drops entries from the end until the component fits — then `Valid`, and leave out a component that still fails rather than the whole check. The server answers a component it cannot read for that component alone, and the product half of its answer is unaffected.
+
+### Content Answer Format
+
+The answer of the product check (`models.ProductUpdateResponse`) carries `components`: one `models.ContentUpdate` for each component of the request, in the order of the request, each with the `kind` it answers. An answer to a request without components writes no `components` member.
+
+```json
+{"kind":"knowledge","action":"install","tier":"pro","version":"1.4.0","package_id":41,"file_hash":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","size":3881000,"plain_size":3879731,"schema":1,"summary":"Recon plugins and the pentest report template","published_at":"2026-11-20T10:00:00Z"}
+{"kind":"knowledge","action":"current","file_hash":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","lease":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWG","lease_issued_at":"2026-11-20T10:00:00Z","lease_not_after":"2026-12-20T10:00:00Z"}
+{"kind":"knowledge","action":"unknown","reason":"not_published"}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `kind` | the kind of the component answered |
+| `action` | `install`, `upgrade`, `downgrade`, `current` or `unknown` — the vocabulary of `models.ComponentAction` |
+| `reason` | why, from `models.ContentReason` (below) |
+| `tier` / `version` / `package_id` | the line of the target package: a lowercase tier code, `MAJOR.MINOR.PATCH`, and the ID of the package |
+| `file_hash` | the SHA-256 of the plain ZIP of the target; on `current`, the hash the answer confirms |
+| `size` | the exact length of the envelope the download delivers, above `plain_size` and at most `models.KnowledgeEnvelopeMaxSize`: 64 MiB of ZIP, 16 KiB of chunk tags and 4 KiB for the header. Nothing else tells the length of a download, so count its bytes against this one |
+| `plain_size` | the length of the plain ZIP, 1 byte to 64 MiB (`models.KnowledgePackageMaxSize`) |
+| `schema` | the package schema of the target, at most the one the component reported |
+| `summary` / `published_at` | what the package brings, at most 200 runes (`models.MaxContentSummaryRunes`), and when it was published (RFC 3339) |
+| `lease` | a renewed lease of the file the installation holds: the sealed record in base64, 135 bytes today (180 characters) and at most 256 (`models.MaxContentLeaseBytes`) |
+| `lease_issued_at` / `lease_not_after` | when that lease was issued and when it ends (RFC 3339); it ends after it was issued |
+
+Which fields an answer carries depends on its action:
+
+| `action` | `reason` | Fields |
+|----------|----------|--------|
+| `install` | none | the target in full — `tier`, `version`, `package_id`, `file_hash`, `size`, `plain_size` and `schema` — with `summary` and `published_at` optional |
+| `upgrade` | optional: `withdrawn`, `tier_changed`, `reissued` or `new_version` | as `install` |
+| `downgrade` | optional: `withdrawn` or `tier_changed` | as `install` |
+| `current` | none | `file_hash`, optional, and a lease: `lease`, `lease_issued_at` and `lease_not_after` together, or none of them |
+| `unknown` | required: `invalid_component`, `temporarily_unavailable`, `not_licensed`, `held`, `not_published` or `schema_unsupported` | none |
+
+| Reason | Meaning |
+|--------|---------|
+| `invalid_component` | the server could not read the component |
+| `temporarily_unavailable` | the server failed to work out an answer; any doubt about the licence is answered with it, never with `not_licensed` |
+| `not_licensed` | the licence positively does not give this kind of content. It is the only answer that takes away the package an installation holds, and only once two such answers an hour or more apart agree |
+| `held` | the licence is held or not yet registered for content, and a download would be refused as well |
+| `not_published` | the line of the licence has no package at any schema; the package held lasts until its lease ends, and no lease is renewed |
+| `schema_unsupported` | every package of the line needs a higher schema, that is, a newer build |
+| `withdrawn` | the reported package was withdrawn: never activate that file again, not even to fall back to it |
+| `tier_changed` | the target is of another tier than the reported package: delete the files it replaces once it is active |
+| `reissued` | the target has the reported tier and version under another hash |
+| `new_version` | the target is a newer version of the reported line |
+
+On an upgrade or a downgrade the reason is the first in this order that applies, so a withdrawn package is reported as withdrawn even when a newer version replaces it. On any other `unknown`, keep the package the installation holds. `ContentReason` is closed and apart from `ComponentReason`: a server sends a new reason only to a build that knows it.
+
+A `current` answer carries a lease when the server renews the lease of the reported file, which it does when the reported `lease_not_after` is absent, past or near. The lease is of the same file and lies outside what the chunks of the envelope authenticate, so the installation keeps the envelope and replaces only its lease, once the lease opens.
+
+An answer is checked on its own. `ProductUpdateResponse.Valid` checks none of them: call `ContentUpdate.Valid` on each and ignore one that fails, keeping the product half of the answer and the other components. `models.KnowledgeEnvelopeMaxSize` also bounds an envelope uploaded to an installation by hand.
+
+### Knowledge Package Signature
+
+A knowledge package is a ZIP signed once, by the release key that signs installer packages and license modules, and delivered inside an envelope encrypted for one licence. The envelope header carries the 64-byte signature and the 8-byte ID of the key that made it. The signature covers the plain ZIP, so the installation verifies it after decrypting:
+
+```go
+sum := sha512.Sum512(plainZIP)
+err := models.VerifyKnowledgePackage(sum[:], signature, keyID) // both as the envelope header carries them
+switch {
+case errors.Is(err, models.ErrPackageSignedByAnotherKey):
+    // signed by a release key this build does not carry: the key was replaced
+case err != nil:
+    // models.ErrPackageSignatureInvalid: not the package that was signed
+}
+```
+
+| Function | Meaning |
+|----------|---------|
+| `models.KnowledgePackageDigest(sha512)` | the digest the signature covers: `SHA-512("pentagi/knowledge-package/v1\x00" ‖ SHA-512(zip))`; the context keeps a package's signature apart from a license module's, and from an installer package's — signed over its bare SHA-512 — but for an installer of exactly 93 bytes, this context followed by a SHA-512 |
+| `models.ReleaseKeyID()` | the ID of the release key compiled into the SDK: the first 8 bytes of the SHA-256 of its public key, `57ae16906139e561` today; the server records it for every package it signs, and writes it into the envelope header |
+| `models.VerifyKnowledgePackage(sha512, signature, keyID)` | verifies the signature over that digest under the compiled release key |
+
+The signature is verified with the one release key compiled into the SDK, never with a key chosen by the header: the key ID is not looked at when the signature verifies, and only names a refusal. A refusal is `models.ErrPackageSignedByAnotherKey` when the key ID is not `models.ReleaseKeyID()` — the release key was replaced, and the package verifies only under a build that carries the new one — and `models.ErrPackageSignatureInvalid` when it is, or when the SHA-512 or the signature is not 64 bytes long. Every refusal matches `models.ErrPackageSignatureInvalid`. The release key changes only when it is compromised; there is no second key to accept in the meantime.
 
 ### Support Issue Format
 
