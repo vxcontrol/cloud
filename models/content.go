@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -425,4 +426,25 @@ func (u ContentUpdate) validTarget() error {
 		return fmt.Errorf("summary is at most %d runes, not %d", MaxContentSummaryRunes, utf8.RuneCountInString(u.Summary))
 	}
 	return nil
+}
+
+// KnowledgeDownloadRequest asks for the envelope of the knowledge package a content
+// answer offered. Hash is the FileHash of that answer. Schema is the schema the
+// installation reported in its check, not the Schema of the answer: the server works
+// the target out again from it and serves the target's hash alone, so the pair must
+// be the one the answer came from.
+type KnowledgeDownloadRequest struct {
+	Hash   string `json:"hash" validate:"required,sha256"`
+	Schema uint16 `json:"schema" validate:"required,min=1"`
+}
+
+func (r KnowledgeDownloadRequest) Valid() error {
+	return validate.Struct(r)
+}
+
+func (r KnowledgeDownloadRequest) Query() map[string]string {
+	return map[string]string{
+		"hash":   r.Hash,
+		"schema": strconv.FormatUint(uint64(r.Schema), 10),
+	}
 }

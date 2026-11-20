@@ -17,6 +17,9 @@
 //     caller: give a library of that API llm.BaseURL and an llm.Client as its HTTP client
 //   - licensing: a client of the license module of a licence: DownloadModule streams the
 //     module a description names and verifies it against that description
+//   - content: a client of the cloud content packages a product check offers: Download
+//     streams the envelope of the package an answer names and counts it against the size
+//     the answer gave
 //   - anonymizer: Comprehensive PII/secrets masking engine with 300+ pattern recognition
 //   - system: Cross-platform utilities for stable installation ID generation
 //   - examples: Production-ready integration examples and usage patterns
@@ -191,6 +194,7 @@
 //   - examples/check-update: Update service integration with component management
 //   - examples/download-installer: Package downloads with streaming signature validation
 //   - examples/report-errors: Support workflow with automated data anonymization
+//   - examples/knowledge-download: Product check of a knowledge component and the download of the package it offers
 //
 // # License
 //

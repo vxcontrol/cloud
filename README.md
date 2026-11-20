@@ -445,6 +445,50 @@ A `models.LicenseModuleInfo` that passes `Valid` carries, when `Ready`, the modu
 
 Whether the module belongs to the licence and opens is for its runtime to check: the client only delivers it. A licence whose key carries `sdk.LicenseFlagOffline` is served like any other. The endpoint counts against no quota and has rate limits of its own per licence: after a `*sdk.RateLimitError` ask again no sooner than `sdk.RetryAfterOf(err)`.
 
+### Knowledge Package Download
+
+`content.Client` downloads the knowledge package a content answer of the product check offers (see "Content Answer Format" in [API.md](API.md#content-answer-format)) from `update.pentagi.com` with one call, `knowledge_download`. It needs the answer and the schema the component of that check reported:
+
+```go
+client, err := content.New("update.pentagi.com",
+    sdk.WithClient("MySecTool", "1.0.0"),
+    sdk.WithInstallationID(system.GetInstallationID()),
+    sdk.WithLicenseKey(licenseKey),
+)
+if err != nil {
+    return err
+}
+
+var update models.ContentUpdate // an install, upgrade or downgrade the check answered
+const schema = 1                // the schema its component reported
+
+file, err := os.CreateTemp(dir, "package-*.part")
+if err != nil {
+    return err
+}
+defer os.Remove(file.Name())
+defer file.Close()
+switch err := client.Download(ctx, update, schema, file); {
+case errors.Is(err, content.ErrNotCurrent):
+    return err // check again, once, and download what that answer offers
+case errors.Is(err, content.ErrKeyServiceUnavailable):
+    return err // ask again no sooner than sdk.RetryAfterOf(err)
+case errors.Is(err, content.ErrBusy), errors.Is(err, content.ErrHeld):
+    return err // ask again at the next check
+case err != nil:
+    return err // file holds a partial envelope
+}
+// sync file and rename it into place; open the envelope, then verify the ZIP inside
+```
+
+`Download` refuses, as `sdk.ErrInvalidRequest` and before anything is sent, an answer that is not `install`, `upgrade` or `downgrade`, an answer that fails `Valid`, and a schema of 0. The query is `models.KnowledgeDownloadRequest`: the `FileHash` of the answer and the schema reported, not the `Schema` of the answer, because the server works the target out again from that schema and serves the target's hash alone.
+
+What arrives is the envelope of the package, sealed for the licence, and nothing tells its length but `update.Size`: `Download` counts the bytes as they arrive, a byte past `Size` never reaches the writer, and a download of any other length is `content.ErrSizeMismatch`. Until it returns nil the writer holds a partial envelope, and a download cut short starts again from the first byte. The hash and the signature belong to the plain ZIP inside, so `Download` checks neither: verify them with `models.VerifyKnowledgePackage` once the envelope is opened.
+
+A download refused as `Knowledge.NotCurrent` is `content.ErrNotCurrent`, `Knowledge.KeyServiceUnavailable` is `content.ErrKeyServiceUnavailable` (its wait is `sdk.RetryAfterOf(err)`), `Knowledge.Busy` is `content.ErrBusy` and `Knowledge.Held` is `content.ErrHeld`; any other error is the SDK's. `content.New` adds `sdk.WithMaxRetries(1)` after the caller's options, so the call is made once: every attempt takes a ticket the rate limits of the licence count, and a refusal the SDK would retry reaches the caller, who asks again at its next check. The call has no deadline of its own beyond `ctx`.
+
+[examples/knowledge-download](examples/knowledge-download/) makes the check and the download from the command line, and writes the renewed lease of a `current` answer raw into `<out>.lease`.
+
 ### Support Issues
 
 An issue is created once and then addressed by the ID the creation answers: its status, its conversation, and one question at a time. The four endpoints are on `support.pentagi.com`; as for every call, `Name` is the code of the endpoint, and neither it nor the path is the caller's to choose. The status and the messages take the ID of the issue as the argument of the path, and the question binds both forms of its answer to one config:
@@ -564,14 +608,14 @@ The SDK generates 24 strongly-typed function patterns, one for every combination
 | `CallReqRespWriter` | None | None | Writer | Stream a response into an `io.Writer` |
 | `CallReqQueryRespBytes` | Query | None | Bytes | Filtered queries (`?limit=10&offset=20`) |
 | `CallReqQueryRespReader` | Query | None | Reader | Query-based downloads |
-| `CallReqQueryRespWriter` | Query | None | Writer | Query-based streaming (used by `download-installer`) |
+| `CallReqQueryRespWriter` | Query | None | Writer | Query-based streaming (used by `download-installer`, `knowledge-download`) |
 | `CallReqWithArgsRespBytes` | Path args | None | Bytes | RESTful resource access (`/users/:id`) |
 | `CallReqWithArgsRespReader` | Path args | None | Reader | Resource-specific downloads |
 | `CallReqWithArgsRespWriter` | Path args | None | Writer | Resource-specific streaming |
 | `CallReqQueryWithArgsRespBytes` | Path args + Query | None | Bytes | Combined path + query lookups |
 | `CallReqQueryWithArgsRespReader` | Path args + Query | None | Reader | Combined lookups, streamed response |
 | `CallReqQueryWithArgsRespWriter` | Path args + Query | None | Writer | Combined lookups streamed to a writer |
-| `CallReqBytesRespBytes` | None | Bytes | Bytes | JSON API calls (used by `check-update`, `report-errors`) |
+| `CallReqBytesRespBytes` | None | Bytes | Bytes | JSON API calls (used by `check-update`, `report-errors`, `knowledge-download`) |
 | `CallReqBytesRespReader` | None | Bytes | Reader | JSON request, SSE/streamed response (AI investigation) |
 | `CallReqBytesRespWriter` | None | Bytes | Writer | JSON request, response streamed to a writer |
 | `CallReqReaderRespBytes` | None | Reader | Bytes | Streamed upload, JSON response |
@@ -731,7 +775,7 @@ if err != nil {
 
 The `calculateWaitTime` logic now **prefers the server-advertised `Retry-After`** value from `*RateLimitError` (capped at `DefaultWaitTime`) over fixed fallback delays.
 
-> **Streamed request bodies are never retried.** Calls built with a raw `io.Reader` body (`CallReqReaderRespBytes` and its siblings) cannot be rewound after a failed attempt, so the SDK forces a single attempt for them regardless of `WithMaxRetries`. Calls with a `[]byte` body (`CallReqBytesRespBytes` and its siblings — what all three [examples](examples/) use) are retried normally: a fresh reader is created for every attempt.
+> **Streamed request bodies are never retried.** Calls built with a raw `io.Reader` body (`CallReqReaderRespBytes` and its siblings) cannot be rewound after a failed attempt, so the SDK forces a single attempt for them regardless of `WithMaxRetries`. Calls with a `[]byte` body (`CallReqBytesRespBytes` and its siblings — what the `check-update`, `report-errors` and `knowledge-download` [examples](examples/) use) are retried normally: a fresh reader is created for every attempt.
 
 ### Custom Error Handling
 
@@ -1117,6 +1161,7 @@ The SDK provides strongly-typed models for all API interactions:
 - `KnowledgePackageMaxSize`, `KnowledgeEnvelopeMaxSize`, `MaxContentLeaseBytes`, `MaxContentSummaryRunes`: a plain ZIP of at most 64 MiB, its envelope of at most 64 MiB + 20 KiB, a lease of at most 256 bytes and a summary of at most 200 runes.
 
 ### Knowledge Package Models
+- `KnowledgeDownloadRequest`: the query of the download of the package a content answer offers, `Hash` (the `FileHash` of the answer) and `Schema` (the schema the component reported, at least 1); `content.Client.Download` builds it. See "Knowledge Package Download" in [API.md](API.md#knowledge-package-download).
 - `KnowledgePackageDigest`: the digest the signature of a knowledge package covers, `SHA-512("pentagi/knowledge-package/v1\x00" ‖ SHA-512(zip))` of its plain ZIP.
 - `VerifyKnowledgePackage`: verifies the signature an envelope header carries with the one release key compiled into the SDK. `ReleaseKeyID()`, the first 8 bytes of the SHA-256 of that key, never selects a key: a refusal is `ErrPackageSignedByAnotherKey` when the key ID of the header is another, else `ErrPackageSignatureInvalid`, which every refusal matches. See "Knowledge Package Signature" in [API.md](API.md#knowledge-package-signature).
 

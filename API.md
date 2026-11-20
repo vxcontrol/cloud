@@ -89,6 +89,7 @@ Before using any API endpoints, ensure you understand and comply with all applic
 | **Language Models** | `features.pentagi.com` | `/api/v1/proxy/llm/models` | GET | → [LLMModelsResponse](models/llm.go) | ✓ Production | The agents a licence may name in `model`, with what each takes: the list object of the OpenAI API (`{"object":"list","data":[…]}`) in the envelope of every JSON answer, each agent a model object whose `id` is its name |
 | **Licence Status** | `update.pentagi.com` | `/api/v1/proxy/license/status` | GET | → [LicenseStatusResponse](models/license.go) | ✓ Production | The tier of a licence, the features it enables and the share of each of its quotas of the support assistant and of Cloud LLM used today and this month, in whole percent (`-1` for no ceiling); endpoint code `license_status` |
 | **Licence Module** | `update.pentagi.com` | `/api/v1/proxy/license/module` | GET | `module_id` (the module described, see [Licence Module Format](#licence-module-format)) → Binary stream | ✓ Production | The bytes of the module described, refused as `License.ModuleSuperseded` when another one is served now; endpoint code `license_module` |
+| **Knowledge Package** | `update.pentagi.com` | `/api/v1/proxy/knowledge/download` | GET | [KnowledgeDownloadRequest](models/content.go) (`hash`, `schema`) → Binary stream | ✓ Production | The envelope of the knowledge package a content answer offered, sealed for the licence, refused as `Knowledge.NotCurrent` when the package is not the one offered now (see [Knowledge Package Download](#knowledge-package-download)); endpoint code `knowledge_download` |
 | **Threat Intelligence** | `ti.vxcontrol.com` | `/api/v1/threats/query` | POST | ThreatQueryRequest → ThreatIntelResponse | 🚧 Planned, not served | Access real-time threat intelligence and IOC databases |
 | **Vulnerability Assessment** | `ti.vxcontrol.com` | `/api/v1/vulns/scan` | POST | VulnScanRequest → VulnScanResponse | 🚧 Planned, not served | Vulnerability assessment and exploit database queries |
 | **Knowledge Base** | `kb.vxcontrol.com` | `/api/v1/knowledge/search` | GET | Query params → KnowledgeResponse | 🚧 Development | Search cybersecurity knowledge base (MITRE ATT&CK, IOCs, vulnerabilities) |
@@ -132,7 +133,7 @@ All API requests and responses use strongly-typed Go models with built-in valida
 - **Language Models**: [models/llm.go](models/llm.go) - The list of the agents of Cloud LLM (the list object of the OpenAI API, with the bounds and the `supported_parameters` of each agent) and the events of an LLM call (`chunk`, `result`); [llm/](llm/) is the client that speaks the OpenAI API over these calls
 - **Licence Status**: [models/license.go](models/license.go) - The tier of a licence, the features it enables and the share of its quotas used, in whole percent (see [Licence Status Format](#licence-status-format))
 - **Licence Module**: [models/license.go](models/license.go) - The description of the license module served for a licence, `LicenseModuleInfo` (see [Licence Module Format](#licence-module-format)); [licensing/](licensing/) is the client that downloads the module it describes
-- **Content Components**: [models/content.go](models/content.go) - The cloud content an installation reports in its product check, `ContentComponentInfo` with its vocabularies `ContentKind`, `ContentObjectKind` and `ContentObjectReason` (see [Content Component Format](#content-component-format)), and the answer to each, `ContentUpdate` with its vocabulary `ContentReason` (see [Content Answer Format](#content-answer-format))
+- **Content Components**: [models/content.go](models/content.go) - The cloud content an installation reports in its product check, `ContentComponentInfo` with its vocabularies `ContentKind`, `ContentObjectKind` and `ContentObjectReason` (see [Content Component Format](#content-component-format)), and the answer to each, `ContentUpdate` with its vocabulary `ContentReason` (see [Content Answer Format](#content-answer-format)); `KnowledgeDownloadRequest` is the query of the download of the package an answer offers, and [content/](content/) is the client that makes it (see [Knowledge Package Download](#knowledge-package-download))
 - **Response Envelope**: [models/envelope.go](models/envelope.go) - `ParseEnvelope[T]` unwraps the `{"status":…,"data":…}` wrapper every JSON response arrives in
 - **Data Anonymization**: [anonymizer/](anonymizer/) - PII/secrets masking with pattern recognition
 - **System Utilities**: [system/](system/) - Cross-platform installation ID generation and machine identification
@@ -315,6 +316,15 @@ The download of a licence module refuses with two codes of its own, mapped the s
 | `License.ModuleSuperseded` | 409 | `licensing.ErrModuleSuperseded` | Another module is served now than the one the download named: ask for the description again |
 | `License.ModuleNotReady` | 503 | `licensing.ErrModuleNotReady` | No module is served for the licence now: ask for the description again later, when it says how long to wait |
 
+The download of a knowledge package refuses with four codes of its own, mapped the same way; `content.Client.Download` gives them errors of the [content](content/) package. None of them is retried.
+
+| Server Code | HTTP | Error of `Download` | Meaning |
+|-------------|------|---------------------|---------|
+| `Knowledge.NotCurrent` | 409 | `content.ErrNotCurrent` | The hash is not the target of the licence for the schema sent: another package is offered now, or none. Check again once and download what that answer offers |
+| `Knowledge.KeyServiceUnavailable` | 503 | `content.ErrKeyServiceUnavailable` | The server could not get the key to seal the envelope with; the refusal carries `Retry-After`: ask again no sooner than `sdk.RetryAfterOf(err)` |
+| `Knowledge.Busy` | 429 | `content.ErrBusy` | As many downloads as the server serves at once already run, for the licence or in all: ask again at the next check |
+| `Knowledge.Held` | 403 | `content.ErrHeld` | The licence is held or not registered for content, and the check answers `unknown` with the reason `held`: ask again at the next check |
+
 ### Retry-After Header
 
 Rate-limit and quota responses carry a `Retry-After: <seconds>` header, and so may the refusal of a route. The SDK embeds it in `*RateLimitError.RetryAfter`, `*QuotaError.RetryAfter` and `*RefusalError.RetryAfter`. Use `sdk.RetryAfterOf(err)` to read it from any error without type-asserting:
@@ -402,6 +412,7 @@ Production-ready examples are available in the [examples/](examples/) directory:
 - **[examples/check-update/](examples/check-update/)** - Update service integration with component management
 - **[examples/download-installer/](examples/download-installer/)** - Package downloads with streaming signature validation
 - **[examples/report-errors/](examples/report-errors/)** - Support workflow with automated data anonymization
+- **[examples/knowledge-download/](examples/knowledge-download/)** - Product check of a knowledge component and the download of the package it offers
 
 ### Integration Example
 
@@ -749,6 +760,30 @@ On an upgrade or a downgrade the reason is the first in this order that applies,
 A `current` answer carries a lease when the server renews the lease of the reported file, which it does when the reported `lease_not_after` is absent, past or near. The lease is of the same file and lies outside what the chunks of the envelope authenticate, so the installation keeps the envelope and replaces only its lease, once the lease opens.
 
 An answer is checked on its own. `ProductUpdateResponse.Valid` checks none of them: call `ContentUpdate.Valid` on each and ignore one that fails, keeping the product half of the answer and the other components. `models.KnowledgeEnvelopeMaxSize` also bounds an envelope uploaded to an installation by hand.
+
+### Knowledge Package Download
+
+The client of the [content](content/) package downloads the package a content answer offers in one call, `knowledge_download` (`GET /api/v1/proxy/knowledge/download`). Its query is `models.KnowledgeDownloadRequest`: `hash`, the `file_hash` of the answer, and `schema`, the schema the component of that check reported, which is not the `schema` of the answer. The server works the target out again from the licence and the schema sent and serves the hash of that target alone, so a hash it no longer offers, or never offered to the licence, is refused as `Knowledge.NotCurrent`.
+
+```go
+client, err := content.New("update.pentagi.com",
+    sdk.WithClient("MySecTool", "1.0.0"),
+    sdk.WithInstallationID(system.GetInstallationID()),
+    sdk.WithLicenseKey(licenseKey),
+)
+var update models.ContentUpdate // the answer to a component that reported schema
+if err == nil {
+    err = client.Download(ctx, update, schema, file) // put the file in place only on nil
+}
+```
+
+`Download` takes an `install`, `upgrade` or `downgrade` answer that passes `ContentUpdate.Valid` and a schema of at least 1, and refuses anything else as `sdk.ErrInvalidRequest` before it asks for anything.
+
+What arrives is the envelope of the package, sealed for the licence. The encrypted response carries no `Content-Length`, so the `size` of the answer is the only length the download has: `Download` counts the bytes as they arrive, a byte past `size` never reaches the caller's writer, and a download of any other length is `content.ErrSizeMismatch`. After any error the writer holds a partial envelope: download into a file that is renamed into place only after `Download` returned nil, and delete it otherwise. The endpoint serves no ranges, so a download cut short starts again from the first byte. The hash and the signature belong to the plain ZIP inside, so `Download` checks neither: verify them once the envelope is opened (see [Knowledge Package Signature](#knowledge-package-signature)).
+
+The call is made once, whatever `sdk.WithMaxRetries` the caller passes: `content.New` adds `sdk.WithMaxRetries(1)` after its options. Every attempt takes a ticket that the rate limits of the licence count, so a refusal the SDK would retry, such as `Internal` or a general rate limit, reaches the caller, who asks again at its next check. The refusals of the download itself are listed under [Error Codes](#error-codes). The endpoint counts against a quota of the licence only for a download served in full, and has rate limits of its own per licence: after a `*sdk.RateLimitError` or a `*sdk.QuotaError`, ask again no sooner than `sdk.RetryAfterOf(err)`. A licence the API does not serve is refused, either as `Forbidden` or as `QuotaBlocked`.
+
+[examples/knowledge-download](examples/knowledge-download/) makes the check and the download from the command line. It sends one `knowledge` component, as a fresh installation or for the active package `-hash` names, prints the answer, downloads what an `install`, `upgrade` or `downgrade` offers into `-out` and writes the renewed lease of a `current` answer raw into `<out>.lease`. `-download-hash` asks for a hash without checking first, and `-throttle` takes the envelope at most that many bytes a second.
 
 ### Knowledge Package Signature
 

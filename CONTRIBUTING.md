@@ -130,6 +130,9 @@ cloud/
 │   ├── support.go          # Support service models
 │   ├── signature.go        # Ed25519 signature validation
 │   └── *_test.go           # Model validation tests
+├── content/                # Client of the cloud content packages a product check offers
+│   ├── content.go          # Download of a package envelope and the errors of its refusals
+│   └── content_test.go     # Download tests over fake calls and a TLS test server
 ├── anonymizer/             # PII/secrets masking engine
 │   ├── anonymizer.go       # Core anonymization interface
 │   ├── replacer.go         # Pattern replacement engine
@@ -218,6 +221,7 @@ go test -bench=BenchmarkGetInstallationID ./system # Installation ID benchmarks
 cd examples/check-update && go build .
 cd examples/download-installer && go build .
 cd examples/report-errors && go build .
+cd examples/knowledge-download && go build .
 ```
 
 ### Test Data

@@ -61,6 +61,7 @@ jobs:
           cd examples/check-update && go build .
           cd ../download-installer && go build .
           cd ../report-errors && go build .
+          cd ../knowledge-download && go build .
           echo "✓ All examples build successfully"
 
       - name: Cross-platform build test

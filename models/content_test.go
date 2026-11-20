@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -545,5 +546,31 @@ func TestContentUpdate_Valid_HoldsTheMatrixOfActionsAndReasons(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			assertContentRefusal(t, tc.answer().Valid(), tc.refused)
 		})
+	}
+}
+
+func TestKnowledgeDownloadRequest_Valid_RefusesWhatTheServiceRefuses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		request KnowledgeDownloadRequest
+		refused string
+	}{
+		"a hash and a schema":  {KnowledgeDownloadRequest{Hash: contentTestHash, Schema: 1}, ""},
+		"the highest schema":   {KnowledgeDownloadRequest{Hash: contentTestHash, Schema: 65535}, ""},
+		"no hash":              {KnowledgeDownloadRequest{Schema: 1}, "'Hash' failed on the 'required' tag"},
+		"a hash of 63 digits":  {KnowledgeDownloadRequest{Hash: contentTestHash[:63], Schema: 1}, "'Hash' failed on the 'sha256' tag"},
+		"a hash in upper case": {KnowledgeDownloadRequest{Hash: strings.ToUpper(contentTestHash), Schema: 1}, "'Hash' failed on the 'sha256' tag"},
+		"no schema":            {KnowledgeDownloadRequest{Hash: contentTestHash}, "'Schema' failed on the 'required' tag"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertContentRefusal(t, tc.request.Valid(), tc.refused)
+		})
+	}
+}
+
+func TestKnowledgeDownloadRequest_Query_WritesTheSchemaInDecimal(t *testing.T) {
+	got := KnowledgeDownloadRequest{Hash: contentTestHash, Schema: 300}.Query()
+	want := map[string]string{"hash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "schema": "300"}
+	if !maps.Equal(got, want) {
+		t.Errorf("Query() = %v, want %v", got, want)
 	}
 }

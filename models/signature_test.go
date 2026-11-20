@@ -303,6 +303,7 @@ func installerPackageSignature(t *testing.T) ([]byte, []byte) {
 var (
 	todaysReleaseKeyID  = [8]byte{0x57, 0xae, 0x16, 0x90, 0x61, 0x39, 0xe5, 0x61}
 	anotherReleaseKeyID = [8]byte{0x57, 0xae, 0x16, 0x90, 0x61, 0x39, 0xe5, 0x60}
+	firstByteOffKeyID   = [8]byte{0x56, 0xae, 0x16, 0x90, 0x61, 0x39, 0xe5, 0x61}
 )
 
 func TestSignature_VerifyKnowledgePackage_RefusesTheSignatureOfAnInstallerPackage(t *testing.T) {
@@ -312,9 +313,10 @@ func TestSignature_VerifyKnowledgePackage_RefusesTheSignatureOfAnInstallerPackag
 		keyID   [8]byte
 		another bool
 	}{
-		"under the key ID of this build":              {keyID: todaysReleaseKeyID},
-		"under a key ID one bit off in its last byte": {keyID: anotherReleaseKeyID, another: true},
-		"under a zero key ID":                         {another: true},
+		"under the key ID of this build":               {keyID: todaysReleaseKeyID},
+		"under a key ID one bit off in its last byte":  {keyID: anotherReleaseKeyID, another: true},
+		"under a key ID one bit off in its first byte": {keyID: firstByteOffKeyID, another: true},
+		"under a zero key ID":                          {another: true},
 	} {
 		err := VerifyKnowledgePackage(sum, signature, tc.keyID)
 		if !errors.Is(err, ErrPackageSignatureInvalid) {
@@ -335,6 +337,7 @@ func TestSignature_VerifyKnowledgePackage_RefusesAHashOrASignatureOfAnotherLengt
 		"a signature of 65 bytes": {sum: sum, signature: append(append([]byte{}, signature...), 0)},
 		"no signature":            {sum: sum},
 		"a hash of 32 bytes":      {sum: short[:], signature: signature},
+		"a hash of 65 bytes":      {sum: append(append([]byte{}, sum...), 0), signature: signature},
 		"no hash":                 {signature: signature},
 	} {
 		for _, keyID := range [][8]byte{todaysReleaseKeyID, anotherReleaseKeyID} {
