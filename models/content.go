@@ -139,11 +139,16 @@ func (f ContentFailure) Valid() error {
 // that package it did not take.
 //
 // FileHash is the SHA-256 of the package's plain ZIP; nil means no package is active.
-// Tier, Version and PackageID describe the line of that package and need a FileHash.
-// LeaseNotAfter is when the lease of the active package ends; the service renews a
-// lease that ends soon, and the lease itself, not this field, is what a module
-// enforces. Errors counts the invalid objects of the package, all of them; Failed
-// lists the first MaxContentFailures objects not taken for any reason.
+// Tier, Version, PackageID and Lease describe that package and need a FileHash.
+// Lease is the sealed lease the installation uses now, its .lease file or else the
+// lease slot of its envelope; a current answer to a component that carried one always
+// carries a lease, so the field looks the same in every such answer; a component
+// without one gets a lease only when its LeaseNotAfter is absent, past or within the
+// renewal window, and otherwise none. Lease counts toward MaxContentComponentBytes
+// and Fit never trims it. LeaseNotAfter is when the lease ends; the service cannot
+// read a sealed lease, so it renews on this field, and the lease itself is what a
+// module enforces. Errors counts the invalid objects of the package, all of them;
+// Failed lists the first MaxContentFailures objects not taken for any reason.
 //
 // Version is MAJOR.MINOR.PATCH and nothing else, unlike the `semver` tag of the
 // product version, which takes "latest" and "2.1".
@@ -154,6 +159,7 @@ type ContentComponentInfo struct {
 	Version       *string          `json:"version,omitempty" validate:"omitempty,strictsemver"`
 	PackageID     uint64           `json:"package_id,omitempty"`
 	Schema        uint16           `json:"schema" validate:"required,min=1"`
+	Lease         []byte           `json:"lease,omitempty"`
 	LeaseNotAfter *time.Time       `json:"lease_not_after,omitempty"`
 	Errors        uint16           `json:"errors,omitempty"`
 	Failed        []ContentFailure `json:"failed,omitempty"`
@@ -167,6 +173,14 @@ func (c ContentComponentInfo) Valid() error {
 	}
 	if c.FileHash == nil && (c.Tier != "" || c.Version != nil || c.PackageID != 0) {
 		return errors.New("tier, version and package_id describe the active package, and no file_hash names one")
+	}
+	if len(c.Lease) > 0 {
+		if c.FileHash == nil {
+			return errors.New("a lease belongs to the active package, and no file_hash names one")
+		}
+		if len(c.Lease) > MaxContentLeaseBytes {
+			return fmt.Errorf("a lease is at most %d bytes, not %d", MaxContentLeaseBytes, len(c.Lease))
+		}
 	}
 	if c.Tier != "" && !contentTierCode.MatchString(c.Tier) {
 		return fmt.Errorf("tier %q is not a lowercase tier code", c.Tier)
@@ -240,7 +254,8 @@ type ContentReason string
 
 const (
 	// The reasons of an unknown answer. Only not_licensed takes away the package an
-	// installation holds; on any other, keep it until its lease ends.
+	// installation holds; on any other, withdrawn included, keep it until its lease
+	// ends.
 
 	// ContentReasonInvalidComponent: the service could not read the component.
 	ContentReasonInvalidComponent ContentReason = "invalid_component"
@@ -262,10 +277,14 @@ const (
 	// the one reported, that is, a newer build.
 	ContentReasonSchemaUnsupported ContentReason = "schema_unsupported"
 
-	// The reasons of an upgrade or a downgrade, the first that applies in this order.
+	// The reasons of an upgrade, the first that applies in this order; a downgrade takes
+	// only tier_changed, or none for a target below the reported package of the same
+	// line. unknown takes withdrawn as well.
 
 	// ContentReasonWithdrawn: the reported package was withdrawn. Never activate that
-	// file again, not even to fall back to it.
+	// file again, not even to fall back to it. On an unknown answer the holder keeps
+	// the package, its lease not renewed, until the lease ends or the next package of
+	// the line replaces it.
 	ContentReasonWithdrawn ContentReason = "withdrawn"
 	// ContentReasonTierChanged: the target is of another tier than the reported
 	// package. Delete the files it replaces once it is active.
@@ -296,12 +315,12 @@ func (r ContentReason) Valid() error {
 var contentReasons = map[ComponentAction][]ContentReason{
 	ComponentActionUnknown: {
 		ContentReasonInvalidComponent, ContentReasonTemporarilyUnavailable, ContentReasonNotLicensed,
-		ContentReasonHeld, ContentReasonNotPublished, ContentReasonSchemaUnsupported,
+		ContentReasonHeld, ContentReasonNotPublished, ContentReasonSchemaUnsupported, ContentReasonWithdrawn,
 	},
 	ComponentActionUpgrade: {
 		ContentReasonWithdrawn, ContentReasonTierChanged, ContentReasonReissued, ContentReasonNewVersion,
 	},
-	ComponentActionDowngrade: {ContentReasonWithdrawn, ContentReasonTierChanged},
+	ComponentActionDowngrade: {ContentReasonTierChanged},
 }
 
 const (
@@ -329,29 +348,29 @@ const (
 //     Tier to Schema, with Summary and PublishedAt optional, and an upgrade or a
 //     downgrade may carry a Reason;
 //   - current may carry the FileHash it confirms and is the only action that
-//     carries a lease: a renewal of the lease of the file the installation holds,
-//     Lease, LeaseIssuedAt and LeaseNotAfter together.
+//     carries a lease, and the lease alone, never its dates: the one the component
+//     brought, echoed while more than the renewal window remains, renewed when the
+//     window is reached and the service can renew it, and echoed again when it
+//     cannot, so every answer has the same shape and size.
 //
 // Size is the exact length of the envelope the download delivers, and nothing else
 // tells it. Schema is the schema of the target, not the one reported. Lease is the
 // sealed record, which the envelope keeps outside what its chunks authenticate, so
 // a renewal needs no new download.
 type ContentUpdate struct {
-	Kind          ContentKind     `json:"kind" validate:"required,valid"`
-	Action        ComponentAction `json:"action" validate:"required,valid"`
-	Reason        ContentReason   `json:"reason,omitempty"`
-	Tier          string          `json:"tier,omitempty"`
-	Version       *string         `json:"version,omitempty" validate:"omitempty,strictsemver"`
-	PackageID     uint64          `json:"package_id,omitempty"`
-	FileHash      string          `json:"file_hash,omitempty" validate:"omitempty,sha256"`
-	Size          int64           `json:"size,omitempty"`
-	PlainSize     int64           `json:"plain_size,omitempty"`
-	Schema        uint16          `json:"schema,omitempty"`
-	Summary       string          `json:"summary,omitempty"`
-	PublishedAt   *time.Time      `json:"published_at,omitempty"`
-	Lease         []byte          `json:"lease,omitempty"`
-	LeaseIssuedAt *time.Time      `json:"lease_issued_at,omitempty"`
-	LeaseNotAfter *time.Time      `json:"lease_not_after,omitempty"`
+	Kind        ContentKind     `json:"kind" validate:"required,valid"`
+	Action      ComponentAction `json:"action" validate:"required,valid"`
+	Reason      ContentReason   `json:"reason,omitempty"`
+	Tier        string          `json:"tier,omitempty"`
+	Version     *string         `json:"version,omitempty" validate:"omitempty,strictsemver"`
+	PackageID   uint64          `json:"package_id,omitempty"`
+	FileHash    string          `json:"file_hash,omitempty" validate:"omitempty,sha256"`
+	Size        int64           `json:"size,omitempty"`
+	PlainSize   int64           `json:"plain_size,omitempty"`
+	Schema      uint16          `json:"schema,omitempty"`
+	Summary     string          `json:"summary,omitempty"`
+	PublishedAt *time.Time      `json:"published_at,omitempty"`
+	Lease       []byte          `json:"lease,omitempty"`
 }
 
 // Valid checks one answer on its own. ProductUpdateResponse.Valid does not call it:
@@ -383,19 +402,13 @@ func (u ContentUpdate) Valid() error {
 			return err
 		}
 	}
-	if len(u.Lease) == 0 && u.LeaseIssuedAt == nil && u.LeaseNotAfter == nil {
-		return nil
-	}
 	switch {
+	case len(u.Lease) == 0:
+		return nil
 	case u.Action != ComponentActionCurrent:
-		return fmt.Errorf("a lease renews the file of a current answer, and this answer is %s", u.Action)
-	case len(u.Lease) == 0 || u.LeaseIssuedAt == nil || u.LeaseNotAfter == nil:
-		return errors.New("lease, lease_issued_at and lease_not_after come together")
+		return fmt.Errorf("a lease rides on a current answer, and this answer is %s", u.Action)
 	case len(u.Lease) > MaxContentLeaseBytes:
 		return fmt.Errorf("a lease is at most %d bytes, not %d", MaxContentLeaseBytes, len(u.Lease))
-	case !u.LeaseNotAfter.After(*u.LeaseIssuedAt):
-		return fmt.Errorf("lease_not_after %s is not after lease_issued_at %s",
-			u.LeaseNotAfter.Format(time.RFC3339), u.LeaseIssuedAt.Format(time.RFC3339))
 	}
 	return nil
 }

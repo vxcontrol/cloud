@@ -509,10 +509,6 @@ func printAnswer(update models.ContentUpdate) {
 	if update.PublishedAt != nil {
 		logrus.Printf("  published_at: %s", update.PublishedAt.Format(time.RFC3339))
 	}
-	if update.LeaseIssuedAt != nil && update.LeaseNotAfter != nil {
-		logrus.Printf("  lease: issued_at %s, not_after %s",
-			update.LeaseIssuedAt.Format(time.RFC3339), update.LeaseNotAfter.Format(time.RFC3339))
-	}
 }
 
 // waitOf renders the wait a refusal asked for, from Retry-After.

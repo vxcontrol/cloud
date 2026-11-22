@@ -29,9 +29,10 @@ var (
 	// ErrNotCurrent is a download refused because the package it named is not the target
 	// of the licence now: check again, once, and download what that answer offers.
 	ErrNotCurrent = errors.New("content: the package is not the one offered now")
-	// ErrKeyServiceUnavailable is a download refused because the server could not get the
-	// key to seal the envelope with: ask again no sooner than sdk.RetryAfterOf(err).
-	ErrKeyServiceUnavailable = errors.New("content: the key service is unavailable")
+	// ErrKeyServiceUnavailable is a download refused because the envelope can be neither
+	// computed nor sealed now: the server could not read the target of the licence or get
+	// the key to seal the envelope with. Ask again no sooner than sdk.RetryAfterOf(err).
+	ErrKeyServiceUnavailable = errors.New("content: the envelope can be neither computed nor sealed now")
 	// ErrBusy is a download refused because as many downloads as the server serves at
 	// once already run, for the licence or in all: ask again at the next check.
 	ErrBusy = errors.New("content: too many downloads run, for the licence or in all")

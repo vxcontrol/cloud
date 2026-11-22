@@ -1208,6 +1208,7 @@ const GoldenProductUpdateRequestWithContent = `{
       "version": "1.4.0",
       "package_id": 41,
       "schema": 1,
+      "lease": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWG",
       "lease_not_after": "2026-12-20T10:00:00Z",
       "errors": 1,
       "failed": [
@@ -1259,6 +1260,9 @@ func TestProductUpdateRequestWithContentMatchesTheGoldenWireForm(t *testing.T) {
 	}
 	if component.Schema != 1 {
 		t.Errorf("schema lost: %d", component.Schema)
+	}
+	if !bytes.Equal(component.Lease, goldenContentLease) {
+		t.Errorf("lease lost: %x", component.Lease)
 	}
 	if component.LeaseNotAfter == nil || !component.LeaseNotAfter.Equal(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)) {
 		t.Errorf("lease_not_after lost: %v", component.LeaseNotAfter)
@@ -1511,12 +1515,10 @@ var goldenContentUpdates = []struct {
 	},
 	{
 		name: "current with a lease",
-		wire: `{"kind":"knowledge","action":"current","file_hash":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","lease":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWG","lease_issued_at":"2026-11-20T10:00:00Z","lease_not_after":"2026-12-20T10:00:00Z"}`,
+		wire: `{"kind":"knowledge","action":"current","file_hash":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","lease":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWG"}`,
 		answer: ContentUpdate{
 			Kind: ContentKindKnowledge, Action: ComponentActionCurrent, FileHash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-			Lease:         goldenContentLease,
-			LeaseIssuedAt: new(time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)),
-			LeaseNotAfter: new(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)),
+			Lease: goldenContentLease,
 		},
 	},
 	{
@@ -1528,6 +1530,11 @@ var goldenContentUpdates = []struct {
 		name:   "unknown/not_published",
 		wire:   `{"kind":"knowledge","action":"unknown","reason":"not_published"}`,
 		answer: ContentUpdate{Kind: ContentKindKnowledge, Action: ComponentActionUnknown, Reason: ContentReasonNotPublished},
+	},
+	{
+		name:   "unknown/withdrawn",
+		wire:   `{"kind":"knowledge","action":"unknown","reason":"withdrawn"}`,
+		answer: ContentUpdate{Kind: ContentKindKnowledge, Action: ComponentActionUnknown, Reason: ContentReasonWithdrawn},
 	},
 	{
 		name:   "unknown/held",
@@ -1559,6 +1566,34 @@ func TestContentUpdatesMatchTheGoldenWireForms(t *testing.T) {
 				t.Errorf("this package does not write the golden answer:\n got  %s\n want %s", encoded, golden.wire)
 			}
 		})
+	}
+}
+
+func TestContentUpdate_Valid_AcceptsAnAnswerWithLeaseDatesAndWritesNone(t *testing.T) {
+	var base string
+	for _, golden := range goldenContentUpdates {
+		if golden.name == "current with a lease" {
+			base = golden.wire
+		}
+	}
+	if base == "" {
+		t.Fatal("the golden \"current with a lease\" is missing")
+	}
+	wire := strings.Replace(base, `"}`,
+		`","lease_issued_at":"2026-11-20T10:00:00Z","lease_not_after":"2026-12-20T10:00:00Z"}`, 1)
+	var answer ContentUpdate
+	if err := json.Unmarshal([]byte(wire), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if err := answer.Valid(); err != nil {
+		t.Fatalf("an answer with lease dates must pass: %v", err)
+	}
+	encoded, err := json.Marshal(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != base {
+		t.Errorf("the answer is written with lease dates:\n got  %s\n want %s", encoded, base)
 	}
 }
 

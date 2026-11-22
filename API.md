@@ -321,7 +321,7 @@ The download of a knowledge package refuses with four codes of its own, mapped t
 | Server Code | HTTP | Error of `Download` | Meaning |
 |-------------|------|---------------------|---------|
 | `Knowledge.NotCurrent` | 409 | `content.ErrNotCurrent` | The hash is not the target of the licence for the schema sent: another package is offered now, or none. Check again once and download what that answer offers |
-| `Knowledge.KeyServiceUnavailable` | 503 | `content.ErrKeyServiceUnavailable` | The server could not get the key to seal the envelope with; the refusal carries `Retry-After`: ask again no sooner than `sdk.RetryAfterOf(err)` |
+| `Knowledge.KeyServiceUnavailable` | 503 | `content.ErrKeyServiceUnavailable` | The envelope can be neither computed nor sealed now: the server could not read the target of the licence or get the key to seal the envelope with. The refusal carries `Retry-After`: ask again no sooner than `sdk.RetryAfterOf(err)` |
 | `Knowledge.Busy` | 429 | `content.ErrBusy` | As many downloads as the server serves at once already run, for the licence or in all: ask again at the next check |
 | `Knowledge.Held` | 403 | `content.ErrHeld` | The licence is held or not registered for content, and the check answers `unknown` with the reason `held`: ask again at the next check |
 
@@ -688,7 +688,7 @@ The download only delivers a module: whether it is one of this licence, and whet
 The product check (`pentagi_updates_check`, `POST /api/v1/proxy/updates/pentagi/check`, `models.ProductUpdateRequest`) carries, beside its state document, the cloud content the installation holds: `components`, at most four (`models.MaxContentComponents`), each a `models.ContentComponentInfo`. A request that reports none writes no `components` member at all, so a server that predates the member never sees it.
 
 ```json
-{"kind":"knowledge","file_hash":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","tier":"pro","version":"1.4.0","package_id":41,"schema":1,"lease_not_after":"2026-12-20T10:00:00Z","errors":1,"failed":[{"kind":"agent_plugin","key":"nmap-recon","reason":"validation_failed"},{"kind":"report_template","key":"pentest-report","reason":"requires_newer_product"},{"kind":"agent_profile","key":"web-auditor","reason":"name_taken"}]}
+{"kind":"knowledge","file_hash":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","tier":"pro","version":"1.4.0","package_id":41,"schema":1,"lease":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWG","lease_not_after":"2026-12-20T10:00:00Z","errors":1,"failed":[{"kind":"agent_plugin","key":"nmap-recon","reason":"validation_failed"},{"kind":"report_template","key":"pentest-report","reason":"requires_newer_product"},{"kind":"agent_profile","key":"web-auditor","reason":"name_taken"}]}
 {"kind":"knowledge","schema":1}
 ```
 
@@ -700,11 +700,12 @@ The product check (`pentagi_updates_check`, `POST /api/v1/proxy/updates/pentagi/
 | `version` | the version of the line: `MAJOR.MINOR.PATCH` and nothing else — no leading zeros, no prerelease, no build metadata, never `latest` |
 | `package_id` | the ID of the package |
 | `schema` | the highest package schema the build reads, at least 1; the server offers no package of a higher one |
-| `lease_not_after` | when the lease of the active package ends (RFC 3339); the server renews a lease that ends soon, and only the lease itself bounds what opens |
+| `lease` | the sealed lease the installation uses now, base64: its `.lease` file, otherwise the lease slot of its envelope; 1 to 256 bytes (`models.MaxContentLeaseBytes`), 135 today, and only with a `file_hash`. A `current` answer to a component that carried one always carries a lease, so the exchange looks the same either way; a component without one gets a lease only when its `lease_not_after` is absent, past or near, and otherwise none. It counts toward the 3072 bytes of the component and `Fit` never trims it |
+| `lease_not_after` | when the lease of the active package ends (RFC 3339); the server cannot read a sealed lease, so it renews on this field, and only the lease itself bounds what opens |
 | `errors` | how many objects of the active package are invalid: those with the reasons `validation_failed`, `hash_mismatch`, `reserved_id` and `profile_id_taken` |
 | `failed` | the first 16 objects of the active package not taken (`models.MaxContentFailures`): `kind` (`task_template`, `report_template`, `agent_profile`, `agent_plugin`), `key` (at most 64 bytes of UTF-8) and `reason` — the four invalid ones above, `requires_newer_product`, `unsupported_format` and `registry_limit` for an object this build skips, and `name_taken` for one an object of the installation shadows |
 
-`tier`, `version` and `package_id` describe the active package and need a `file_hash`; a `file_hash` alone is valid. A component is at most 3072 bytes (`models.MaxContentComponentBytes`) as `json.Marshal` writes it into the request: compact, with each `<`, `>` and `&` as the six bytes of its `\u00XX` escape, the same measure as `info`. The server measures the bytes of each component as they arrive, which are the same bytes. Four components at the limit and an `info` of 16 KiB stay under the server's body cap of 32 KiB.
+`tier`, `version`, `package_id` and `lease` describe the active package and need a `file_hash`; a `file_hash` alone is valid. A component is at most 3072 bytes (`models.MaxContentComponentBytes`) as `json.Marshal` writes it into the request: compact, with each `<`, `>` and `&` as the six bytes of its `\u00XX` escape, the same measure as `info`. The server measures the bytes of each component as they arrive, which are the same bytes. Four components at the limit and an `info` of 16 KiB stay under the server's body cap of 32 KiB.
 
 A component is checked on its own, never as part of the request. `ProductUpdateRequest.Valid` counts the components and checks none of them; before sending, call `Fit` on each — it keeps the first 16 entries of `failed`, replaces invalid UTF-8 in their keys, cuts each key to 64 bytes on a rune boundary and drops entries from the end until the component fits — then `Valid`, and leave out a component that still fails rather than the whole check. The server answers a component it cannot read for that component alone, and the product half of its answer is unaffected.
 
@@ -714,7 +715,7 @@ The answer of the product check (`models.ProductUpdateResponse`) carries `compon
 
 ```json
 {"kind":"knowledge","action":"install","tier":"pro","version":"1.4.0","package_id":41,"file_hash":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","size":3881000,"plain_size":3879731,"schema":1,"summary":"Recon plugins and the pentest report template","published_at":"2026-11-20T10:00:00Z"}
-{"kind":"knowledge","action":"current","file_hash":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","lease":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWG","lease_issued_at":"2026-11-20T10:00:00Z","lease_not_after":"2026-12-20T10:00:00Z"}
+{"kind":"knowledge","action":"current","file_hash":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","lease":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWG"}
 {"kind":"knowledge","action":"unknown","reason":"not_published"}
 ```
 
@@ -729,8 +730,7 @@ The answer of the product check (`models.ProductUpdateResponse`) carries `compon
 | `plain_size` | the length of the plain ZIP, 1 byte to 64 MiB (`models.KnowledgePackageMaxSize`) |
 | `schema` | the package schema of the target, at most the one the component reported |
 | `summary` / `published_at` | what the package brings, at most 200 runes (`models.MaxContentSummaryRunes`), and when it was published (RFC 3339) |
-| `lease` | a renewed lease of the file the installation holds: the sealed record in base64, 135 bytes today (180 characters) and at most 256 (`models.MaxContentLeaseBytes`) |
-| `lease_issued_at` / `lease_not_after` | when that lease was issued and when it ends (RFC 3339); it ends after it was issued |
+| `lease` | the lease of the file the installation holds, on `current` alone and never with its dates: the lease the component brought, echoed, or a renewed one; the sealed record in base64, 135 bytes today (180 characters) and at most 256 (`models.MaxContentLeaseBytes`). The installation reads its dates from the lease itself, never from the answer |
 
 Which fields an answer carries depends on its action:
 
@@ -738,9 +738,9 @@ Which fields an answer carries depends on its action:
 |----------|----------|--------|
 | `install` | none | the target in full — `tier`, `version`, `package_id`, `file_hash`, `size`, `plain_size` and `schema` — with `summary` and `published_at` optional |
 | `upgrade` | optional: `withdrawn`, `tier_changed`, `reissued` or `new_version` | as `install` |
-| `downgrade` | optional: `withdrawn` or `tier_changed` | as `install` |
-| `current` | none | `file_hash`, optional, and a lease: `lease`, `lease_issued_at` and `lease_not_after` together, or none of them |
-| `unknown` | required: `invalid_component`, `temporarily_unavailable`, `not_licensed`, `held`, `not_published` or `schema_unsupported` | none |
+| `downgrade` | optional: `tier_changed`; none for a same-line target below the reported package | as `install` |
+| `current` | none | `file_hash`, optional, and `lease`, optional and alone |
+| `unknown` | required: `invalid_component`, `temporarily_unavailable`, `not_licensed`, `held`, `not_published`, `schema_unsupported` or `withdrawn` | none |
 
 | Reason | Meaning |
 |--------|---------|
@@ -750,14 +750,14 @@ Which fields an answer carries depends on its action:
 | `held` | the licence is held or not yet registered for content, and a download would be refused as well |
 | `not_published` | the line of the licence has no package at any schema; the package held lasts until its lease ends, and no lease is renewed |
 | `schema_unsupported` | every package of the line needs a higher schema, that is, a newer build |
-| `withdrawn` | the reported package was withdrawn: never activate that file again, not even to fall back to it |
+| `withdrawn` | the reported package was withdrawn: never activate that file again, not even to fall back to it. On an `unknown` the holder keeps the package, its lease not renewed, until its lease ends or the next package of the line replaces it |
 | `tier_changed` | the target is of another tier than the reported package: delete the files it replaces once it is active |
 | `reissued` | the target has the reported tier and version under another hash |
 | `new_version` | the target is a newer version of the reported line |
 
-On an upgrade or a downgrade the reason is the first in this order that applies, so a withdrawn package is reported as withdrawn even when a newer version replaces it. On any other `unknown`, keep the package the installation holds. `ContentReason` is closed and apart from `ComponentReason`: a server sends a new reason only to a build that knows it.
+On an upgrade the reason is the first in this order that applies, so a withdrawn package is reported as withdrawn even when a newer version replaces it; a downgrade takes only `tier_changed`. On an `unknown` with any reason but `not_licensed`, `withdrawn` included, keep the package the installation holds until its lease ends. `ContentReason` is closed and apart from `ComponentReason`: a server sends a new reason only to a build that knows it.
 
-A `current` answer carries a lease when the server renews the lease of the reported file, which it does when the reported `lease_not_after` is absent, past or near. The lease is of the same file and lies outside what the chunks of the envelope authenticate, so the installation keeps the envelope and replaces only its lease, once the lease opens.
+A `current` answer to a component that carried a lease always carries one: the same bytes while more than the renewal window remains, a renewed lease when the window is reached and the service can renew it, the same bytes again when it cannot, and never its dates, so every answer has the same shape and size (180 base64 characters). An echo inside the window is a normal answer, not an error. A component without a lease gets one only when the reported `lease_not_after` is absent, past or near, and the service can renew it; otherwise none. The lease is of the same file and lies outside what the chunks of the envelope authenticate, so the installation keeps the envelope and replaces only its lease, once the lease opens.
 
 An answer is checked on its own. `ProductUpdateResponse.Valid` checks none of them: call `ContentUpdate.Valid` on each and ignore one that fails, keeping the product half of the answer and the other components. `models.KnowledgeEnvelopeMaxSize` also bounds an envelope uploaded to an installation by hand.
 

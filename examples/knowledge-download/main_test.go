@@ -98,14 +98,11 @@ func files(t *testing.T, dir string) map[string]string {
 }
 
 func TestClient_Check_SendsOneComponentAndReturnsItsAnswer(t *testing.T) {
-	issued := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	current := models.ContentUpdate{
-		Kind:          models.ContentKindKnowledge,
-		Action:        models.ComponentActionCurrent,
-		FileHash:      testHash,
-		Lease:         bytes.Repeat([]byte{0xA5}, 135),
-		LeaseIssuedAt: &issued,
-		LeaseNotAfter: new(issued.Add(720 * time.Hour)),
+		Kind:     models.ContentKindKnowledge,
+		Action:   models.ComponentActionCurrent,
+		FileHash: testHash,
+		Lease:    bytes.Repeat([]byte{0xA5}, 135),
 	}
 	unsized := testInstall()
 	unsized.Size = 0
@@ -406,7 +403,6 @@ func TestRun_SendsTheComponentOfTheFlagsAndActsOnTheAnswer(t *testing.T) {
 	const activeHash = "1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e"
 	envelope := testEnvelope()
 	earlier := map[string]string{"pro.kpk": "earlier", "pro.kpk.lease": "earlier lease"}
-	issued := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	lease := bytes.Repeat([]byte{0xA5}, 135)
 
 	upgrade := testInstall()
@@ -415,7 +411,7 @@ func TestRun_SendsTheComponentOfTheFlagsAndActsOnTheAnswer(t *testing.T) {
 	downgrade.Action, downgrade.Reason = models.ComponentActionDowngrade, models.ContentReasonTierChanged
 	current := models.ContentUpdate{
 		Kind: models.ContentKindKnowledge, Action: models.ComponentActionCurrent, FileHash: activeHash,
-		Lease: lease, LeaseIssuedAt: &issued, LeaseNotAfter: new(issued.Add(720 * time.Hour)),
+		Lease: lease,
 	}
 	unrenewed := models.ContentUpdate{Kind: models.ContentKindKnowledge, Action: models.ComponentActionCurrent, FileHash: activeHash}
 	unpublished := models.ContentUpdate{Kind: models.ContentKindKnowledge, Action: models.ComponentActionUnknown, Reason: models.ContentReasonNotPublished}

@@ -68,7 +68,7 @@ func TestClient_Download_CountsTheEnvelopeAgainstTheOfferedSize(t *testing.T) {
 	install := testUpdate()
 	install.Action, install.Reason = models.ComponentActionInstall, ""
 	downgrade := testUpdate()
-	downgrade.Action, downgrade.Reason, downgrade.Version = models.ComponentActionDowngrade, models.ContentReasonWithdrawn, new("1.4.0")
+	downgrade.Action, downgrade.Reason, downgrade.Version = models.ComponentActionDowngrade, models.ContentReasonTierChanged, new("1.4.0")
 	for name, tc := range map[string]struct {
 		update models.ContentUpdate
 		served []byte
@@ -117,10 +117,8 @@ func TestClient_Download_RefusesAnAnswerOfNoPackageBeforeAsking(t *testing.T) {
 	}{
 		"a current answer with a lease": {schema: 1, hint: `the action "current" offers no package`, update: models.ContentUpdate{
 			Kind: models.ContentKindKnowledge, Action: models.ComponentActionCurrent,
-			FileHash:      "9b090d3e14408590782adaf3d729d82a553724d9a40e32806e13e3bfce90a3fe",
-			Lease:         bytes.Repeat([]byte{0xa5}, 135),
-			LeaseIssuedAt: new(time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)),
-			LeaseNotAfter: new(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)),
+			FileHash: "9b090d3e14408590782adaf3d729d82a553724d9a40e32806e13e3bfce90a3fe",
+			Lease:    bytes.Repeat([]byte{0xa5}, 135),
 		}},
 		"an unknown answer": {schema: 1, hint: `the action "unknown" offers no package`, update: models.ContentUpdate{
 			Kind: models.ContentKindKnowledge, Action: models.ComponentActionUnknown, Reason: models.ContentReasonNotPublished,

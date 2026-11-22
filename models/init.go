@@ -199,6 +199,8 @@ func init() {
 	_, _ = reflect.ValueOf(ContentComponentInfo{}).Interface().(IValid)
 	_, _ = reflect.ValueOf(ContentReason("")).Interface().(IValid)
 	_, _ = reflect.ValueOf(ContentUpdate{}).Interface().(IValid)
+	_, _ = reflect.ValueOf(KnowledgeDownloadRequest{}).Interface().(IValid)
+	_, _ = reflect.ValueOf(KnowledgeDownloadRequest{}).Interface().(IQuery)
 
 	// license.go — what a licensed installation is told of its licence
 	_, _ = reflect.ValueOf(LicenseQuota{}).Interface().(IValid)

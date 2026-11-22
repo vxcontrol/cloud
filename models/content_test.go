@@ -75,6 +75,15 @@ func TestContentComponentInfo_Valid_RefusesWhatTheServiceRefuses(t *testing.T) {
 		"version without file_hash": {func(c *ContentComponentInfo) {
 			c.FileHash, c.Tier, c.PackageID = nil, "", 0
 		}, "no file_hash names one"},
+		"a lease of 135 bytes with a file_hash": {func(c *ContentComponentInfo) { c.Lease = bytes.Repeat([]byte{0xa5}, 135) }, ""},
+		"a lease of 256 bytes":                  {func(c *ContentComponentInfo) { c.Lease = bytes.Repeat([]byte{0xa5}, 256) }, ""},
+		"a lease of 257 bytes": {func(c *ContentComponentInfo) {
+			c.Lease = bytes.Repeat([]byte{0xa5}, 257)
+		}, "a lease is at most 256 bytes, not 257"},
+		"a lease without file_hash": {func(c *ContentComponentInfo) {
+			c.FileHash, c.Tier, c.Version, c.PackageID = nil, "", nil, 0
+			c.Lease = bytes.Repeat([]byte{0xa5}, 135)
+		}, "a lease belongs to the active package, and no file_hash names one"},
 		"16 failures": {func(c *ContentComponentInfo) {
 			c.Failed = contentTestFailures(16, func(i int) string { return fmt.Sprintf("plugin-%d", i) })
 		}, ""},
@@ -166,6 +175,35 @@ func TestContentComponentInfo_Fit_ShortensFailedUntilTheComponentFits(t *testing
 				"15" + strings.Repeat("a", 62),
 			},
 		},
+		"a lease of 135 bytes stays whole beside sixteen 200-byte keys": {
+			component: func() ContentComponentInfo {
+				component := withFailed(contentTestFailures(16, func(i int) string { return fmt.Sprintf("%02d", i) + strings.Repeat("a", 198) }))
+				component.Lease = bytes.Repeat([]byte{0xa5}, 135)
+				return component
+			}(),
+			keys: []string{
+				"00" + strings.Repeat("a", 62), "01" + strings.Repeat("a", 62), "02" + strings.Repeat("a", 62),
+				"03" + strings.Repeat("a", 62), "04" + strings.Repeat("a", 62), "05" + strings.Repeat("a", 62),
+				"06" + strings.Repeat("a", 62), "07" + strings.Repeat("a", 62), "08" + strings.Repeat("a", 62),
+				"09" + strings.Repeat("a", 62), "10" + strings.Repeat("a", 62), "11" + strings.Repeat("a", 62),
+				"12" + strings.Repeat("a", 62), "13" + strings.Repeat("a", 62), "14" + strings.Repeat("a", 62),
+				"15" + strings.Repeat("a", 62),
+			},
+		},
+		"a lease of 135 bytes costs the seventh escaped key": {
+			component: func() ContentComponentInfo {
+				component := withFailed(contentTestFailures(16, func(i int) string {
+					return fmt.Sprintf("%02d", i) + strings.Repeat("<", 51) + strings.Repeat("a", 11)
+				}))
+				component.Lease = bytes.Repeat([]byte{0xa5}, 135)
+				return component
+			}(),
+			keys: []string{
+				"00" + strings.Repeat("<", 51) + strings.Repeat("a", 11), "01" + strings.Repeat("<", 51) + strings.Repeat("a", 11),
+				"02" + strings.Repeat("<", 51) + strings.Repeat("a", 11), "03" + strings.Repeat("<", 51) + strings.Repeat("a", 11),
+				"04" + strings.Repeat("<", 51) + strings.Repeat("a", 11), "05" + strings.Repeat("<", 51) + strings.Repeat("a", 11),
+			},
+		},
 		"sixteen 200-byte keys of < keep the six that fit": {
 			component: withFailed(contentTestFailures(16, func(i int) string { return fmt.Sprintf("%02d", i) + strings.Repeat("<", 198) })),
 			keys: []string{
@@ -205,6 +243,9 @@ func TestContentComponentInfo_Fit_ShortensFailedUntilTheComponentFits(t *testing
 			component.Fit()
 			if err := component.Valid(); err != nil {
 				t.Fatalf("Fit left an invalid component: %v", err)
+			}
+			if !bytes.Equal(component.Lease, tc.component.Lease) {
+				t.Fatalf("Fit changed the lease: %x", component.Lease)
 			}
 			if len(component.Failed) != len(tc.keys) {
 				t.Fatalf("Fit kept %d failures, not %d", len(component.Failed), len(tc.keys))
@@ -274,12 +315,10 @@ func contentTestTarget(action ComponentAction, reason ContentReason) ContentUpda
 
 func contentTestRenewal() ContentUpdate {
 	return ContentUpdate{
-		Kind:          ContentKindKnowledge,
-		Action:        ComponentActionCurrent,
-		FileHash:      contentTestHash,
-		Lease:         bytes.Repeat([]byte{0xa5}, 135),
-		LeaseIssuedAt: new(time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)),
-		LeaseNotAfter: new(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)),
+		Kind:     ContentKindKnowledge,
+		Action:   ComponentActionCurrent,
+		FileHash: contentTestHash,
+		Lease:    bytes.Repeat([]byte{0xa5}, 135),
 	}
 }
 
@@ -300,7 +339,6 @@ func TestContentUpdate_Valid_HoldsTheMatrixOfActionsAndReasons(t *testing.T) {
 		"upgrade/reissued":           {func() ContentUpdate { return contentTestTarget(ComponentActionUpgrade, ContentReasonReissued) }, ""},
 		"upgrade/new_version":        {func() ContentUpdate { return contentTestTarget(ComponentActionUpgrade, ContentReasonNewVersion) }, ""},
 		"downgrade without a reason": {func() ContentUpdate { return contentTestTarget(ComponentActionDowngrade, "") }, ""},
-		"downgrade/withdrawn":        {func() ContentUpdate { return contentTestTarget(ComponentActionDowngrade, ContentReasonWithdrawn) }, ""},
 		"downgrade/tier_changed":     {func() ContentUpdate { return contentTestTarget(ComponentActionDowngrade, ContentReasonTierChanged) }, ""},
 		"current with a lease":       {contentTestRenewal, ""},
 		"current without a lease": {func() ContentUpdate {
@@ -315,6 +353,7 @@ func TestContentUpdate_Valid_HoldsTheMatrixOfActionsAndReasons(t *testing.T) {
 		"unknown/held":                    {func() ContentUpdate { return contentTestUnknown(ContentReasonHeld) }, ""},
 		"unknown/not_published":           {func() ContentUpdate { return contentTestUnknown(ContentReasonNotPublished) }, ""},
 		"unknown/schema_unsupported":      {func() ContentUpdate { return contentTestUnknown(ContentReasonSchemaUnsupported) }, ""},
+		"unknown/withdrawn":               {func() ContentUpdate { return contentTestUnknown(ContentReasonWithdrawn) }, ""},
 
 		"a reason on install": {func() ContentUpdate {
 			return contentTestTarget(ComponentActionInstall, ContentReasonNewVersion)
@@ -325,9 +364,9 @@ func TestContentUpdate_Valid_HoldsTheMatrixOfActionsAndReasons(t *testing.T) {
 			return answer
 		}, "reason reissued does not explain the action current"},
 		"unknown without a reason": {func() ContentUpdate { return contentTestUnknown("") }, "an unknown answer must say why"},
-		"unknown/withdrawn": {func() ContentUpdate {
-			return contentTestUnknown(ContentReasonWithdrawn)
-		}, "reason withdrawn does not explain the action unknown"},
+		"downgrade/withdrawn": {func() ContentUpdate {
+			return contentTestTarget(ComponentActionDowngrade, ContentReasonWithdrawn)
+		}, "reason withdrawn does not explain the action downgrade"},
 		"unknown/tag_not_published": {func() ContentUpdate {
 			return contentTestUnknown("tag_not_published")
 		}, "reason tag_not_published does not explain the action unknown"},
@@ -502,46 +541,14 @@ func TestContentUpdate_Valid_HoldsTheMatrixOfActionsAndReasons(t *testing.T) {
 		}, "a lease is at most 256 bytes, not 257"},
 		"a lease on upgrade": {func() ContentUpdate {
 			answer := contentTestTarget(ComponentActionUpgrade, ContentReasonNewVersion)
-			renewal := contentTestRenewal()
-			answer.Lease, answer.LeaseIssuedAt, answer.LeaseNotAfter = renewal.Lease, renewal.LeaseIssuedAt, renewal.LeaseNotAfter
+			answer.Lease = contentTestRenewal().Lease
 			return answer
-		}, "a lease renews the file of a current answer, and this answer is upgrade"},
-		"lease dates on unknown": {func() ContentUpdate {
+		}, "a lease rides on a current answer, and this answer is upgrade"},
+		"a lease on unknown": {func() ContentUpdate {
 			answer := contentTestUnknown(ContentReasonTemporarilyUnavailable)
-			renewal := contentTestRenewal()
-			answer.LeaseIssuedAt, answer.LeaseNotAfter = renewal.LeaseIssuedAt, renewal.LeaseNotAfter
+			answer.Lease = contentTestRenewal().Lease
 			return answer
-		}, "a lease renews the file of a current answer, and this answer is unknown"},
-		"a lease without dates": {func() ContentUpdate {
-			answer := contentTestRenewal()
-			answer.LeaseIssuedAt, answer.LeaseNotAfter = nil, nil
-			return answer
-		}, "lease, lease_issued_at and lease_not_after come together"},
-		"a lease without lease_issued_at": {func() ContentUpdate {
-			answer := contentTestRenewal()
-			answer.LeaseIssuedAt = nil
-			return answer
-		}, "lease, lease_issued_at and lease_not_after come together"},
-		"a lease without lease_not_after": {func() ContentUpdate {
-			answer := contentTestRenewal()
-			answer.LeaseNotAfter = nil
-			return answer
-		}, "lease, lease_issued_at and lease_not_after come together"},
-		"lease dates without a lease": {func() ContentUpdate {
-			answer := contentTestRenewal()
-			answer.Lease = nil
-			return answer
-		}, "lease, lease_issued_at and lease_not_after come together"},
-		"lease_not_after equal to lease_issued_at": {func() ContentUpdate {
-			answer := contentTestRenewal()
-			answer.LeaseNotAfter = new(time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC))
-			return answer
-		}, "lease_not_after 2026-11-20T10:00:00Z is not after lease_issued_at 2026-11-20T10:00:00Z"},
-		"lease_not_after before lease_issued_at": {func() ContentUpdate {
-			answer := contentTestRenewal()
-			answer.LeaseNotAfter = new(time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC))
-			return answer
-		}, "lease_not_after 2026-11-19T10:00:00Z is not after lease_issued_at 2026-11-20T10:00:00Z"},
+		}, "a lease rides on a current answer, and this answer is unknown"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			assertContentRefusal(t, tc.answer().Valid(), tc.refused)
