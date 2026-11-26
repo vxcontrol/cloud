@@ -27,6 +27,7 @@ type LicenseFeatures struct {
 	Support       bool `json:"support"`
 	KnowledgeBase bool `json:"knowledge_base"`
 	CloudLLM      bool `json:"cloud_llm"`
+	Engine        bool `json:"engine"`
 }
 
 // LicenseQuotaUsage is the share of a quota used in one period, in whole percent from 0

@@ -89,7 +89,8 @@ const (
 	LicenseFlagUpdates                          // update checks and the download of the installer
 	LicenseFlagKnowledgeBase                    // the knowledge base through the API
 	LicenseFlagCloudLLM                         // the language models of the PentAGI Cloud API
-	// LicenseFlagOffline is the last flag a key holds, after two that no key carries: the
+	LicenseFlagEngine                           // Engine and its scenarios
+	// LicenseFlagOffline is the last flag a key holds, after one that no key carries: the
 	// installation may also be given its license module by hand, where it does not reach
 	// the PentAGI Cloud API.
 	LicenseFlagOffline LicenseFlag = 6

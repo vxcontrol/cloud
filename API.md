@@ -625,7 +625,7 @@ err = status.Valid() // refuse what is not a status rather than read it as one w
 ```
 
 ```json
-{"tier":"enterprise","features":{"updates":true,"support":true,"knowledge_base":false,"cloud_llm":true},"quotas":[
+{"tier":"enterprise","features":{"updates":true,"support":true,"knowledge_base":false,"cloud_llm":true,"engine":true},"quotas":[
   {"limit":"llm_agent","daily":{"requests":-1},"monthly":{"requests":-1}},
   {"limit":"llm_automation","daily":{"requests":100},"monthly":{"requests":30}},
   {"limit":"llm_completion","daily":{"requests":1,"tokens":13},"monthly":{"requests":1,"tokens":4}},
@@ -636,7 +636,7 @@ err = status.Valid() // refuse what is not a status rather than read it as one w
 | Field | Meaning |
 |-------|---------|
 | `tier` | the tier of the licence |
-| `features` | `updates`, `support`, `knowledge_base`, `cloud_llm` — the last as served: false on a tier Cloud LLM does not serve, even when the key carries the flag |
+| `features` | `updates`, `support`, `knowledge_base`, `cloud_llm`, `engine` — the flags of the key, `cloud_llm` as served: false on a tier Cloud LLM does not serve, even when the key carries the flag |
 | `quotas[].limit` | the name of the limit (`llm_agent`, `llm_automation`, `llm_completion`, `llm_embedding`; a limit added later is read by its name like these) |
 | `daily` / `monthly` | today, a UTC day; this month of the licence, counted from the day of the month its first key was issued |
 | `requests` | the share of the calls |

@@ -386,7 +386,7 @@ if err := status.Valid(); err != nil {
 ```
 
 ```json
-{"tier":"enterprise","features":{"updates":true,"support":true,"knowledge_base":false,"cloud_llm":true},"quotas":[
+{"tier":"enterprise","features":{"updates":true,"support":true,"knowledge_base":false,"cloud_llm":true,"engine":true},"quotas":[
   {"limit":"llm_agent","daily":{"requests":-1},"monthly":{"requests":-1}},
   {"limit":"llm_automation","daily":{"requests":100},"monthly":{"requests":30}},
   {"limit":"llm_completion","daily":{"requests":1,"tokens":13},"monthly":{"requests":1,"tokens":4}},
@@ -394,7 +394,7 @@ if err := status.Valid(); err != nil {
 ]}
 ```
 
-`tier` is the tier of the licence. `features` are what it enables — `updates`, `support`, `knowledge_base` and `cloud_llm`, the last as it is served: false for a licence whose tier is not served Cloud LLM, even when its key carries the flag. `quotas` names each limit (`models.LicenseQuotaLLMAgent` and the other known names; a limit added later is read by its name like these) with its use `daily`, today as a UTC day, and `monthly`, this month of the licence, counted from the day of the month its first key was issued. The overrides of the licence are applied: the numbers are measured against the ceilings the API enforces for this licence. The server computes them; a client only reads them:
+`tier` is the tier of the licence. `features` are what it enables — `updates`, `support`, `knowledge_base`, `cloud_llm` and `engine`: the flags of its key, `cloud_llm` as it is served — false for a licence whose tier is not served Cloud LLM, even when its key carries the flag. `quotas` names each limit (`models.LicenseQuotaLLMAgent` and the other known names; a limit added later is read by its name like these) with its use `daily`, today as a UTC day, and `monthly`, this month of the licence, counted from the day of the month its first key was issued. The overrides of the licence are applied: the numbers are measured against the ceilings the API enforces for this licence. The server computes them; a client only reads them:
 
 - **A share is a whole percent of the quota used.** `0` is nothing used, any use is at least `1`, a share between is rounded down and stays below `100`, and `100` is a quota used up: the next call of that limit is refused with `sdk.ErrQuotaExceededDaily` or `sdk.ErrQuotaExceededMonthly`.
 - **`-1` (`models.LicenseQuotaUnlimited`) is no ceiling** in that period, however much is used. It is a value, not an error: test for it before drawing a share.
@@ -403,7 +403,7 @@ if err := status.Valid(); err != nil {
 
 `Valid` refuses a share outside `-1`…`100`, a quota without its name, and a status without its tier or its list — which is what a body of any other shape decodes into. The endpoint counts against no quota and has rate limits of its own per licence, shared by its installations: keep the last status read, and after a `*sdk.RateLimitError` ask again no sooner than `sdk.RetryAfterOf(err)`. A licence the API does not serve is refused, either as `sdk.ErrForbidden` or as `sdk.ErrQuotaBlocked` (a `*sdk.QuotaError`): read both as the licence not served, not as a failure to retry. A key `sdk.WithLicenseKey` did not take is refused as `sdk.ErrForbidden` too — a key that does not decode or has expired is not sent at all. The term of a licence is in its key, not in the status: read it locally with `sdk.IntrospectLicenseKey(key)` (`ExpiredAt`, `IsExpired()`) and do not call with an expired key. A key dated up to a day past the host's date (UTC) is taken; a later date is a `*sdk.LicenseDateError` with both dates, which means the host clock is behind rather than that the key is broken.
 
-The permissions written into the key are read the same way, by name: `info.Allows(flag)` with `sdk.LicenseFlagSupport`, `sdk.LicenseFlagUpdates`, `sdk.LicenseFlagKnowledgeBase`, `sdk.LicenseFlagCloudLLM` or `sdk.LicenseFlagOffline`. A flag says what the key was issued with; whether a feature is served is the status's `features`. `sdk.LicenseFlagOffline` marks a licence whose installation may also be given its license module by hand, where it does not reach the PentAGI Cloud API; an installation that reaches the API asks it for the module like any other.
+The permissions written into the key are read the same way, by name: `info.Allows(flag)` with `sdk.LicenseFlagSupport`, `sdk.LicenseFlagUpdates`, `sdk.LicenseFlagKnowledgeBase`, `sdk.LicenseFlagCloudLLM`, `sdk.LicenseFlagEngine` or `sdk.LicenseFlagOffline`. A flag says what the key was issued with; whether a feature is served is the status's `features`. `sdk.LicenseFlagOffline` marks a licence whose installation may also be given its license module by hand, where it does not reach the PentAGI Cloud API; an installation that reaches the API asks it for the module like any other.
 
 ### Licence Module
 

@@ -1837,7 +1837,7 @@ func TestLLMModelsRefuseWhatIsNotAListOfAgents(t *testing.T) {
 // limit that meters no tokens, and 0 is a limit that meters them and has used none. A
 // fixture with tokens on every quota would leave `omitempty` free to be dropped, and one
 // without a zero would leave a 0 free to vanish into "meters no tokens".
-const goldenLicenseStatus = `{"tier":"enterprise","features":{"updates":true,"support":true,"knowledge_base":false,"cloud_llm":true},"quotas":[{"limit":"llm_agent","daily":{"requests":-1},"monthly":{"requests":-1}},{"limit":"llm_automation","daily":{"requests":100},"monthly":{"requests":30}},{"limit":"llm_completion","daily":{"requests":1,"tokens":13},"monthly":{"requests":1,"tokens":4}},{"limit":"llm_embedding","daily":{"requests":0,"tokens":0},"monthly":{"requests":1,"tokens":2}}]}`
+const goldenLicenseStatus = `{"tier":"enterprise","features":{"updates":true,"support":true,"knowledge_base":false,"cloud_llm":true,"engine":true},"quotas":[{"limit":"llm_agent","daily":{"requests":-1},"monthly":{"requests":-1}},{"limit":"llm_automation","daily":{"requests":100},"monthly":{"requests":30}},{"limit":"llm_completion","daily":{"requests":1,"tokens":13},"monthly":{"requests":1,"tokens":4}},{"limit":"llm_embedding","daily":{"requests":0,"tokens":0},"monthly":{"requests":1,"tokens":2}}]}`
 
 // TestLicenseStatusParsesTheGoldenWireForm proves this package reads every field of the
 // status of a licence and writes the same bytes back. A field renamed on one side only
@@ -1857,7 +1857,7 @@ func TestLicenseStatusParsesTheGoldenWireForm(t *testing.T) {
 	if status.Tier != "enterprise" {
 		t.Errorf("the tier reads as %q", status.Tier)
 	}
-	if status.Features != (LicenseFeatures{Updates: true, Support: true, KnowledgeBase: false, CloudLLM: true}) {
+	if status.Features != (LicenseFeatures{Updates: true, Support: true, KnowledgeBase: false, CloudLLM: true, Engine: true}) {
 		t.Errorf("the features read as %+v", status.Features)
 	}
 	// The known names are what a caller looks a quota up by; a constant spelled other than
@@ -1947,8 +1947,8 @@ func TestLicenseStatusRefusesWhatIsNotAStatus(t *testing.T) {
 	for name, body := range map[string]string{
 		"an empty object":                    `{}`,
 		"the envelope decoded as the status": `{"status":"success","data":` + goldenLicenseStatus + `}`,
-		"a status without its quotas":        `{"tier":"pro","features":{"updates":true,"support":true,"knowledge_base":false,"cloud_llm":false},"quotas":null}`,
-		"a status without its tier":          `{"tier":"","features":{"updates":true,"support":true,"knowledge_base":false,"cloud_llm":false},"quotas":[]}`,
+		"a status without its quotas":        `{"tier":"pro","features":{"updates":true,"support":true,"knowledge_base":false,"cloud_llm":false,"engine":false},"quotas":null}`,
+		"a status without its tier":          `{"tier":"","features":{"updates":true,"support":true,"knowledge_base":false,"cloud_llm":false,"engine":false},"quotas":[]}`,
 	} {
 		var read LicenseStatusResponse
 		if err := json.Unmarshal([]byte(body), &read); err != nil {
@@ -2340,7 +2340,8 @@ const goldenSupportIssueDetails = `{
       "updates": true,
       "support": true,
       "knowledge_base": false,
-      "cloud_llm": false
+      "cloud_llm": false,
+      "engine": false
     },
     "expires_at": "2027-10-15T00:00:00Z",
     "checked_at": "2026-10-16T09:55:00Z"

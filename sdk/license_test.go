@@ -548,10 +548,10 @@ func loadSDKTestData(t *testing.T) *testData {
 // A permission is read by its name: each flag of a key allows only what it is the flag
 // of, and a place past the flags allows nothing.
 func TestLicenseInfoAllows(t *testing.T) {
-	for _, flag := range []LicenseFlag{LicenseFlagSupport, LicenseFlagUpdates, LicenseFlagKnowledgeBase, LicenseFlagCloudLLM, LicenseFlagOffline} {
+	for _, flag := range []LicenseFlag{LicenseFlagSupport, LicenseFlagUpdates, LicenseFlagKnowledgeBase, LicenseFlagCloudLLM, LicenseFlagEngine, LicenseFlagOffline} {
 		var info LicenseInfo
 		info.Flags[flag] = true
-		for _, other := range []LicenseFlag{LicenseFlagSupport, LicenseFlagUpdates, LicenseFlagKnowledgeBase, LicenseFlagCloudLLM, LicenseFlagOffline} {
+		for _, other := range []LicenseFlag{LicenseFlagSupport, LicenseFlagUpdates, LicenseFlagKnowledgeBase, LicenseFlagCloudLLM, LicenseFlagEngine, LicenseFlagOffline} {
 			assert.Equal(t, flag == other, info.Allows(other), "flag %d asked for %d", flag, other)
 		}
 	}
@@ -562,12 +562,13 @@ func TestLicenseInfoAllows(t *testing.T) {
 
 // perpetual test keys dated 2026-11-04, one flag each.
 func TestIntrospectLicenseKeyReadsEachFlagByItsName(t *testing.T) {
-	all := []LicenseFlag{LicenseFlagSupport, LicenseFlagUpdates, LicenseFlagKnowledgeBase, LicenseFlagCloudLLM, LicenseFlagOffline}
+	all := []LicenseFlag{LicenseFlagSupport, LicenseFlagUpdates, LicenseFlagKnowledgeBase, LicenseFlagCloudLLM, LicenseFlagEngine, LicenseFlagOffline}
 	for flag, key := range map[LicenseFlag]string{
 		LicenseFlagSupport:       "VDIZ-WPMO-TPUP-QVVA",
 		LicenseFlagUpdates:       "KETZ-2WWA-S7NG-KD3M",
 		LicenseFlagKnowledgeBase: "9STD-LDT3-Y74P-FNYZ",
 		LicenseFlagCloudLLM:      "QSAU-RZUZ-3W2H-JDKK",
+		LicenseFlagEngine:        "ILM6-AQVN-SH4F-HD2D",
 		LicenseFlagOffline:       "YMBI-XW6H-ATJG-F9RU",
 	} {
 		info, err := IntrospectLicenseKey(key)
