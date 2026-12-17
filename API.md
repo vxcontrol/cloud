@@ -293,7 +293,7 @@ All endpoints return structured error responses. The SDK parses them into typed 
 
 A code the SDK maps to no sentinel — a code of one route, like those below, or a code of a server newer than the SDK — comes back as a `*sdk.RefusalError`. Its `Code` is the code and its `RetryAfter` the wait the refusal asked for in its `Retry-After` header, zero when it asked for none; `sdk.RetryAfterOf(err)` reads it. It matches `sdk.ErrRequestFailed` under `errors.Is`, its message is the code followed by `: request execution failed`, and the SDK never retries it, whatever the wait. Inside an event stream read with `sdk.ErrorFromCode` the same refusal is an `*sse.Error` whose chain holds the same `*sdk.RefusalError`. The SDK knows no route: the package of a route gives the codes of that route errors of its own.
 
-The update and package endpoints refuse some calls with codes of their own. Neither is retried.
+The update and package endpoints refuse some calls with codes of their own, and the error report endpoint (`errors_report`) refuses a request that cannot be read or is not valid as `Updates.InvalidRequest` too. Neither is retried.
 
 | Server Code | HTTP | Meaning |
 |-------------|------|---------|
@@ -304,8 +304,8 @@ The support endpoints refuse some calls with codes of their own, each a `*sdk.Re
 
 | Server Code | HTTP | Meaning |
 |-------------|------|---------|
-| `Support.InvalidRequest` | 400 | The request cannot be read: a body that is not the JSON of the request or is larger than `models.MaxSupportIssueRequestBytes`, an issue ID that is not a UUID |
-| `Support.InvalidData` | 500 | The request was read and is not valid: what `Valid` of its model refuses, the [limits of an issue](#support-issue-format) included |
+| `Support.InvalidRequest` | 400 | The request cannot be read or is not valid: a body that is not the JSON of the request or is larger than `models.MaxSupportIssueRequestBytes`, an issue ID that is not a UUID, what `Valid` of its model refuses, the [limits of an issue](#support-issue-format) included |
+| `Support.InvalidData` | 500 | Not answered any more: earlier versions of the service answered it to a request that was read and is not valid, which is now `Support.InvalidRequest`; a client that may meet such a version reads the two alike |
 | `Support.NotFound` | 404 | No issue of this ID belongs to the licence of the caller |
 | `Support.Busy` | 409 | A question sent while the issue is not `processed`: its logs are still processed, or another question of it is being answered (see [Support Issue Status Format](#support-issue-status-format)) |
 
@@ -817,9 +817,9 @@ The endpoint `support_issues` (`POST /api/v1/proxy/support/issues`) creates an i
 | Limit | Value | Refused as |
 |-------|-------|------------|
 | the body of the request | `models.MaxSupportIssueRequestBytes`: 2 MiB (2097152 bytes) | `Support.InvalidRequest` |
-| the lines of logs, of all components together | `models.MaxSupportIssueLogLines`: 2000 | `Support.InvalidData` |
-| one line of logs | 1–8192 characters | `Support.InvalidData` |
-| `error_details`, its value as `json.Encoder` writes it after `SetEscapeHTML(false)`, numbers as they were written | `models.MaxSupportIssueDetailsBytes`: 256 KiB (262144 bytes) | `Support.InvalidData` |
+| the lines of logs, of all components together | `models.MaxSupportIssueLogLines`: 2000 | `Support.InvalidRequest` |
+| one line of logs | 1–8192 characters | `Support.InvalidRequest` |
+| `error_details`, its value as `json.Encoder` writes it after `SetEscapeHTML(false)`, numbers as they were written | `models.MaxSupportIssueDetailsBytes`: 256 KiB (262144 bytes) | `Support.InvalidRequest` |
 
 **Error Details.** `error_details` is any JSON value: the server keeps its value with the issue, and other clients send forms of their own. A document of the schema `models.SupportIssueDetails` is what the support assistant reads as the context of the issue — what the user wrote about the problem and what the product could tell about itself and the flow concerned; a value of any other form is kept and tells the assistant nothing. The schema is versioned by `schema` (now `1`) and grows by adding fields: a reader skips the fields it does not know, and a document of a later schema is read by the fields of schema 1.
 
